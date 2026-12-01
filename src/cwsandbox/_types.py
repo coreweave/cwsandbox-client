@@ -6,15 +6,19 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import http.client
 import re
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-from cwsandbox.exceptions import SandboxExecutionError
+from cwsandbox.exceptions import SandboxError, SandboxExecutionError
 
 if TYPE_CHECKING:
     from cwsandbox._loop_manager import _LoopManager
@@ -1601,6 +1605,94 @@ class PurgeResult:
     purge_count: int
     failed_sandbox_ids: tuple[str, ...] = ()
     retryable_failed_sandbox_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BuildLogs:
+    """Download link for the log of a Compose service build that failed.
+
+    Returned by ``Sandbox.get_build_logs()``. ``url`` is a presigned GET URL
+    for the plain-text log and is a bearer credential: anyone holding it can
+    read the log until ``expire_time``. Do not log or share it. ``repr()`` and
+    ``str()`` redact it. The link works for at most five minutes; call
+    ``get_build_logs()`` again for a fresh one.
+
+    Attributes:
+        url: Presigned download URL. Needs no credentials. Do not log it.
+        expire_time: When ``url`` stops working (UTC), or None when the
+            backend did not report it.
+
+    Examples:
+        ```python
+        logs = sb.get_build_logs("api").result()
+        print(logs.read().result())
+        ```
+    """
+
+    url: str
+    expire_time: datetime | None = None
+
+    def __repr__(self) -> str:
+        return f"BuildLogs(url=<redacted>, expire_time={self.expire_time!r})"
+
+    def read(self, *, timeout_seconds: float | None = None) -> OperationRef[str]:
+        """Download the log text.
+
+        Sends no SDK credentials and does not follow redirects. Invalid UTF-8
+        is replaced rather than raised. Error messages never include the URL.
+
+        Args:
+            timeout_seconds: Socket timeout for the download (default: 300s).
+
+        Returns:
+            OperationRef[str]: Use .result() to block (or await) for the log.
+
+        Raises:
+            SandboxError: The download failed (for example an expired link
+                answers HTTP 403), or ``url`` is not an http(s) URL.
+        """
+        from cwsandbox._defaults import DEFAULT_REQUEST_TIMEOUT_SECONDS
+        from cwsandbox._loop_manager import _LoopManager
+
+        timeout = (
+            timeout_seconds if timeout_seconds is not None else DEFAULT_REQUEST_TIMEOUT_SECONDS
+        )
+        return OperationRef(
+            _LoopManager.get().run_async(asyncio.to_thread(_download_build_log, self.url, timeout))
+        )
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Turn a redirect into an HTTPError instead of following it."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _download_build_log(url: str, timeout: float) -> str:
+    """GET a presigned build-log URL with no SDK credentials.
+
+    urllib errors can carry the URL (``HTTPError.url``, ``InvalidURL`` text),
+    so only the status code or exception class name reaches the raised error,
+    and it is raised outside the handlers so no urllib error is chained.
+    """
+    try:
+        if urllib.parse.urlsplit(url).scheme not in ("https", "http"):
+            raise SandboxError("Build log URL is not an http(s) URL")
+        opener = urllib.request.build_opener(_RefuseRedirect)
+        with opener.open(url, timeout=timeout) as response:
+            return bytes(response.read()).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        e.close()
+        failure = f"HTTP {e.code}"
+    except urllib.error.URLError as e:
+        failure = type(e.reason).__name__ if isinstance(e.reason, BaseException) else "URLError"
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        failure = type(e).__name__
+    raise SandboxError(
+        f"Build log download failed ({failure}). "
+        "Links expire within minutes; call get_build_logs() again for a fresh one."
+    )
 
 
 @dataclass

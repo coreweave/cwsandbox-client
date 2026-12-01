@@ -35,6 +35,7 @@ from cwsandbox._network_config import NetworkConfig
 from cwsandbox._sandbox import ContainerStatus, Sandbox, SandboxPage, SandboxStatus
 from cwsandbox._session import Session
 from cwsandbox._types import (
+    BuildLogs,
     CidrBlock,
     Container,
     DataPlaneMode,
@@ -343,6 +344,7 @@ __all__ = [
     "AuthStrategy",
     "AuthProvider",
     "AsyncFunctionError",
+    "BuildLogs",
     "CWSandboxAuthenticationError",
     "CWSandboxError",
     "CWSandboxValidationError",
