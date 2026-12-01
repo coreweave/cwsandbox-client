@@ -2171,6 +2171,7 @@ class Sandbox:
         template_id: str | None = None,
         image_pull_credentials: ImagePullCredentials | dict[str, Any] | None = None,
         runtime_class: str | None = None,
+        headless_services: bool | None = None,
         security_context: SecurityContext | dict[str, Any] | None = None,
         working_dir: str | None = None,
         object_storage_access: ObjectStorageAccess | dict[str, Any] | None = None,
@@ -2239,6 +2240,14 @@ class Sandbox:
             volumes: Scratch or registered volumes (``ScratchVolumeOptions``,
                 ``RegisteredVolumeOptions``, or a ``volume_id`` dict).
             runtime_class: Optional runtime-class pin (e.g. ``"gvisor"``).
+            headless_services: When True, services get no dedicated virtual
+                address. ``service_urls`` then report the sandbox's own
+                address, which is reachable only from inside its cluster and
+                can change while RUNNING, so re-read it (``get_status()``)
+                instead of caching it. Who may connect is unchanged. A
+                PUBLIC service without an endpoint is rejected, and only
+                runners that support it are eligible. ``None`` sends nothing;
+                on a template create, ``False`` clears a template's ``True``.
             security_context: In-guest privilege for the primary container.
             working_dir: Working directory for the primary container command.
             object_storage_access: Temporary object-storage credentials.
@@ -2550,6 +2559,12 @@ class Sandbox:
             else self._defaults.runtime_class
         )
         self._runtime_class = effective_runtime_class or None
+        self._headless_services: bool | None = (
+            headless_services
+            if headless_services is not None or skip_spec_defaults
+            else self._defaults.headless_services
+        )
+        self._observed_headless_services = self._headless_services
         effective_security_context = (
             security_context
             if security_context is not None or skip_spec_defaults
@@ -2693,6 +2708,7 @@ class Sandbox:
         template_id: str | None = None,
         image_pull_credentials: ImagePullCredentials | dict[str, Any] | None = None,
         runtime_class: str | None = None,
+        headless_services: bool | None = None,
         security_context: SecurityContext | dict[str, Any] | None = None,
         working_dir: str | None = None,
         object_storage_access: ObjectStorageAccess | dict[str, Any] | None = None,
@@ -2759,6 +2775,9 @@ class Sandbox:
             volumes: Scratch or registered volumes (``ScratchVolumeOptions``,
                 ``RegisteredVolumeOptions``, or a ``volume_id`` dict).
             runtime_class: Optional runtime-class pin (e.g. ``"gvisor"``).
+            headless_services: Give services no dedicated virtual address.
+                ``service_urls`` can then change while RUNNING; re-read them
+                instead of caching. See ``Sandbox.__init__``.
             security_context: In-guest privilege for the primary container.
             working_dir: Working directory for the primary container command.
             object_storage_access: Temporary object-storage credentials.
@@ -2854,6 +2873,7 @@ class Sandbox:
             template_id=template_id,
             image_pull_credentials=image_pull_credentials,
             runtime_class=runtime_class,
+            headless_services=headless_services,
             security_context=security_context,
             working_dir=working_dir,
             object_storage_access=object_storage_access,
@@ -3173,6 +3193,8 @@ class Sandbox:
         sandbox._from_file = None
         sandbox._image_pull_credentials = None
         sandbox._runtime_class = None
+        sandbox._headless_services = None
+        sandbox._observed_headless_services = None
         sandbox._security_context = None
         sandbox._working_dir = None
         sandbox._object_storage_access = None
@@ -4577,6 +4599,10 @@ class Sandbox:
         Custom-visibility services often have no URL from the API; the SDK
         does not invent one. Those services still appear in
         ``exposed_ports`` when visibility is not ``UNSPECIFIED``.
+
+        With ``headless_services``, a non-endpoint URL is the sandbox's own
+        address, reachable only from inside its cluster, and can change while
+        RUNNING. Refresh with ``get_status()`` instead of caching it.
         """
         return self._service_urls
 
@@ -4664,6 +4690,16 @@ class Sandbox:
     def effective_runtime_class(self) -> str | None:
         """Runtime class applied by the backend, echoed from status."""
         return self._effective_runtime_class
+
+    @property
+    def headless_services(self) -> bool | None:
+        """Whether services have no dedicated virtual address.
+
+        Echoed from the spec in the latest create, get, or list response.
+        Before creation, contains the requested value (None when unset).
+        When True, ``service_urls`` can change while RUNNING.
+        """
+        return self._observed_headless_services
 
     @property
     def control(self) -> SandboxControl | None:
@@ -6045,6 +6081,8 @@ class Sandbox:
             spec.network_config_id = self._requested_network_config_id
         if self._runtime_class:
             spec.runtime_class = self._runtime_class
+        if self._headless_services is not None:
+            spec.headless_services = self._headless_services
         if self._object_storage_access is not None:
             spec.object_storage_access.CopyFrom(
                 object_storage_to_proto(self._object_storage_access)
@@ -6149,6 +6187,8 @@ class Sandbox:
             overrides.network_config_id = self._requested_network_config_id
         if self._runtime_class:
             overrides.runtime_class = self._runtime_class
+        if self._headless_services is not None:
+            overrides.headless_services = self._headless_services
         if self._object_storage_access is not None:
             overrides.object_storage_access.CopyFrom(spec.object_storage_access)
         return sandbox_pb2.CreateSandboxFromTemplateRequest(
@@ -6329,6 +6369,7 @@ class Sandbox:
             rule.https_hostname for rule in status.effective_egress if rule.https_hostname
         )
         self._effective_runtime_class = status.effective_runtime_class or None
+        self._observed_headless_services = view._sandbox.spec.headless_services
         self._control = _SANDBOX_CONTROL_FROM_PROTO.get(
             view._sandbox.control, SandboxControl.UNSPECIFIED
         )
