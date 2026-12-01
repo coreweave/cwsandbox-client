@@ -183,6 +183,7 @@ from cwsandbox._types import (
     PlacementSpillover,
     Process,
     ProcessResult,
+    PurgeResult,
     RegisteredVolumeOptions,
     ResourceOptions,
     SandboxControl,
@@ -3841,6 +3842,146 @@ class Sandbox:
                 raise _translate_rpc_error(
                     e, sandbox_id=sandbox_id, operation="Delete sandbox"
                 ) from e
+        finally:
+            await channel.close(grace=None)
+
+    @classmethod
+    def purge(
+        cls,
+        tags: builtins.list[str] | tuple[str, ...] | None = None,
+        *,
+        purge_all: bool = False,
+        dry_run: bool = False,
+        base_url: str | None = None,
+        auth: AuthConfig | None = None,
+        timeout_seconds: float | None = None,
+    ) -> OperationRef[PurgeResult]:
+        """Stop every active sandbox that matches, in one server call.
+
+        Pass exactly one selector: non-empty ``tags`` (a sandbox must carry
+        all of them) or ``purge_all=True``. Passing neither or both raises
+        ``ValueError`` before any request is sent.
+
+        Scope matches ``Sandbox.list()``: active sandboxes in the caller's
+        organization, limited to the caller's own sandboxes unless the
+        caller has the ``sandbox_admin`` permission, which extends it to
+        every user's sandboxes in the organization. Terminal sandboxes never
+        match, and sandboxes that are already stopping are skipped and not
+        counted.
+
+        The call returns once the server has asked each matched sandbox to
+        stop; each then passes through TERMINATING as with ``stop()``.
+        Stopping is best effort, and sandboxes that could not be stopped are
+        listed in the result. The SDK never retries a purge. If the call
+        raises, some sandboxes may already be stopping and there is no
+        partial result; calling again with the same selector picks up the
+        rest.
+
+        Warning:
+            ``purge_all=True`` stops every active sandbox in scope. For a
+            ``sandbox_admin`` caller that includes other people's sandboxes.
+            Prefer tags unique to your workload, and run with
+            ``dry_run=True`` first.
+
+        Args:
+            tags: Purge sandboxes that carry all of these tags. Required
+                unless ``purge_all=True``.
+            purge_all: Purge every active sandbox in scope. Must be the bool
+                ``True`` and cannot be combined with ``tags``.
+            dry_run: Count the sandboxes that would be purged and stop
+                nothing. The count is a point-in-time estimate.
+            base_url: Override API URL (default: CWSANDBOX_BASE_URL env or default)
+            auth: Authentication strategy, resolved headers, or provider for this request.
+            timeout_seconds: Request timeout (default: 300s)
+
+        Returns:
+            OperationRef[PurgeResult]: Use .result() to block for the result,
+            or await directly in async contexts.
+
+        Raises:
+            ValueError: If neither or both of ``tags`` and ``purge_all=True``
+                are given.
+            TypeError: If ``tags`` is a bare string or holds non-strings, or
+                ``purge_all`` or ``dry_run`` is not a bool.
+
+        Examples:
+            ```python
+            # Preview, then stop
+            preview = Sandbox.purge(["my-batch-job"], dry_run=True).result()
+            print(f"Would stop {preview.purge_count} sandboxes")
+            result = Sandbox.purge(["my-batch-job"]).result()
+            if result.retryable_failed_sandbox_ids:
+                result = Sandbox.purge(["my-batch-job"]).result()
+
+            # Async usage
+            result = await Sandbox.purge(["my-batch-job"])
+            ```
+        """
+        normalized_tags = _normalize_tags(tags)
+        if not isinstance(purge_all, bool):
+            raise TypeError("purge_all must be a bool")
+        if not isinstance(dry_run, bool):
+            raise TypeError("dry_run must be a bool")
+        if purge_all and normalized_tags:
+            raise ValueError("purge() takes tags or purge_all=True, not both")
+        if not purge_all and not normalized_tags:
+            raise ValueError(
+                "purge() needs non-empty tags, or purge_all=True to purge every "
+                "active sandbox in scope"
+            )
+        future = _LoopManager.get().run_async(
+            cls._purge_async(
+                normalized_tags,
+                purge_all=purge_all,
+                dry_run=dry_run,
+                base_url=base_url,
+                auth=auth,
+                timeout_seconds=timeout_seconds,
+            )
+        )
+        return OperationRef(future)
+
+    @classmethod
+    async def _purge_async(
+        cls,
+        tags: tuple[str, ...],
+        *,
+        purge_all: bool,
+        dry_run: bool,
+        base_url: str | None,
+        auth: AuthConfig | None,
+        timeout_seconds: float | None,
+    ) -> PurgeResult:
+        """Internal async: one PurgeSandboxes call, never retried."""
+        effective_base_url = (
+            base_url or os.environ.get("CWSANDBOX_BASE_URL") or DEFAULT_BASE_URL
+        ).rstrip("/")
+        timeout = (
+            timeout_seconds if timeout_seconds is not None else DEFAULT_REQUEST_TIMEOUT_SECONDS
+        )
+
+        auth_metadata = resolve_auth_metadata(auth, base_url=effective_base_url)
+
+        target, is_secure = parse_grpc_target(effective_base_url)
+        channel = create_channel(target, is_secure)
+        stub = sandbox_pb2_grpc.SandboxServiceStub(channel)  # type: ignore[no-untyped-call]
+
+        try:
+            # request_id is reserved: the server rejects any non-empty value.
+            request = sandbox_pb2.PurgeSandboxesRequest(
+                tags=list(tags), dry_run=dry_run, purge_all=purge_all
+            )
+            try:
+                response = await stub.PurgeSandboxes(
+                    request, timeout=timeout, metadata=auth_metadata
+                )
+            except grpc.RpcError as e:
+                raise _translate_rpc_error(e, operation="Purge sandboxes") from e
+            return PurgeResult(
+                purge_count=response.purge_count,
+                failed_sandbox_ids=tuple(response.failed_sandbox_ids),
+                retryable_failed_sandbox_ids=tuple(response.retryable_failed_sandbox_ids),
+            )
         finally:
             await channel.close(grace=None)
 
