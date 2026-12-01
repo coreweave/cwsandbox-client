@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
 import pytest
 from google.rpc import error_details_pb2, status_pb2
 
-from cwsandbox import AuthHeaders, PvcVolumeSource, Volume, VolumeState
+from cwsandbox import AuthHeaders, ManagedVolumeSource, PvcVolumeSource, Volume, VolumeState
 from cwsandbox._defaults import DEFAULT_POLL_RPC_TIMEOUT_SECONDS
 from cwsandbox._error_info import CWSANDBOX_VOLUME_IN_USE, CWSANDBOX_VOLUME_NOT_FOUND
 from cwsandbox._proto import volume_pb2
@@ -81,7 +82,7 @@ class TestVolume:
         with patches[0], patches[1], patches[2], patches[3]:
             volume = Volume.create(
                 "team-data",
-                pvc=PvcVolumeSource(
+                source=PvcVolumeSource(
                     runner_id="runner-1",
                     namespace="ml",
                     claim_name="data",
@@ -96,8 +97,117 @@ class TestVolume:
         assert req.volume.spec.pvc.sub_path == "datasets"
         assert volume.state == VolumeState.READY
         assert volume.capacity == "1Ti"
-        assert volume.pvc is not None
-        assert volume.pvc.runner_id == "runner-1"
+        assert isinstance(volume.source, PvcVolumeSource)
+        assert volume.source.runner_id == "runner-1"
+
+    def test_create_defaults_to_managed(self) -> None:
+        stub = MagicMock()
+        proto = _ready_proto()
+        proto.spec.managed.SetInParent()
+        stub.CreateVolume = AsyncMock(return_value=proto)
+        patches = _patch_volume_channel(stub)
+        with patches[0], patches[1], patches[2], patches[3]:
+            volume = Volume.create("team-data", description="shared").result()
+
+        req = stub.CreateVolume.call_args[0][0]
+        assert req.volume.volume_id == "team-data"
+        assert req.volume.spec.WhichOneof("source") == "managed"
+        assert req.volume.spec.description == "shared"
+        assert isinstance(volume.source, ManagedVolumeSource)
+        assert "source=ManagedVolumeSource" in repr(volume)
+
+    def test_create_pvc_kwarg_is_deprecated_alias(self) -> None:
+        stub = MagicMock()
+        stub.CreateVolume = AsyncMock(return_value=_ready_proto())
+        pvc = PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data")
+        patches = _patch_volume_channel(stub)
+        with patches[0], patches[1], patches[2], patches[3]:
+            with pytest.warns(DeprecationWarning, match="source=PvcVolumeSource"):
+                volume = Volume.create("team-data", pvc=pvc).result()
+            with pytest.raises(ValueError, match="not both"), pytest.warns(DeprecationWarning):
+                Volume.create("team-data", pvc=pvc, source=ManagedVolumeSource())
+
+        req = stub.CreateVolume.call_args[0][0]
+        assert req.volume.spec.WhichOneof("source") == "pvc"
+        assert stub.CreateVolume.await_count == 1
+        with pytest.warns(DeprecationWarning, match="Volume.source"):
+            assert volume.pvc is not None
+
+    def test_pvc_alias_matches_1x_docs_example_verbatim(self) -> None:
+        """The exact call shape from the published 1.x docs keeps working after upgrade."""
+        stub = MagicMock()
+        stub.CreateVolume = AsyncMock(return_value=_ready_proto())
+        patches = _patch_volume_channel(stub)
+        with patches[0], patches[1], patches[2], patches[3], pytest.warns(DeprecationWarning):
+            volume = Volume.create(
+                "team-data",
+                pvc=PvcVolumeSource(
+                    runner_id="[RUNNER-ID]",
+                    namespace="[NAMESPACE]",
+                    claim_name="[PVC-NAME]",
+                ),
+                description="Shared training data",
+            ).result()
+
+        req = stub.CreateVolume.call_args[0][0]
+        assert req.volume.spec.WhichOneof("source") == "pvc"
+        assert req.volume.spec.pvc.runner_id == "[RUNNER-ID]"
+        assert req.volume.spec.pvc.namespace == "[NAMESPACE]"
+        assert req.volume.spec.pvc.claim_name == "[PVC-NAME]"
+        assert req.volume.spec.description == "Shared training data"
+        assert volume.state == VolumeState.READY
+
+    def test_pvc_property_on_read_paths(self) -> None:
+        """1.x code reading volume.pvc after get/list still gets the PVC, or None for managed."""
+        stub = MagicMock()
+        stub.GetVolume = AsyncMock(return_value=_ready_proto())
+        managed_proto = _ready_proto("team-managed")
+        managed_proto.spec.managed.SetInParent()
+        stub.ListVolumes = AsyncMock(
+            return_value=volume_pb2.ListVolumesResponse(volumes=[_ready_proto(), managed_proto])
+        )
+        patches = _patch_volume_channel(stub)
+        with patches[0], patches[1], patches[2], patches[3]:
+            got = Volume.get("team-data").result()
+            listed = Volume.list().result()
+
+        with pytest.warns(DeprecationWarning, match="Volume.source"):
+            pvc = got.pvc
+        assert pvc is not None
+        assert pvc.runner_id == "runner-1"
+        assert pvc.namespace == "ml"
+        assert pvc.claim_name == "data"
+        assert pvc.sub_path == "datasets"
+        by_id = {v.volume_id: v for v in listed}
+        with pytest.warns(DeprecationWarning):
+            assert by_id["team-data"].pvc is not None
+        with pytest.warns(DeprecationWarning):
+            assert by_id["team-managed"].pvc is None
+        # The new accessor never warns.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert isinstance(got.source, PvcVolumeSource)
+            assert isinstance(by_id["team-managed"].source, ManagedVolumeSource)
+
+    def test_pvc_constructor_kwarg_is_deprecated_alias(self) -> None:
+        pvc = PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data")
+        with pytest.warns(DeprecationWarning, match="source=PvcVolumeSource"):
+            volume = Volume(volume_id="team-data", pvc=pvc)
+        assert volume.source is pvc
+        with pytest.raises(ValueError, match="not both"), pytest.warns(DeprecationWarning):
+            Volume(volume_id="team-data", pvc=pvc, source=ManagedVolumeSource())
+
+    def test_pvc_source_survives_refresh(self) -> None:
+        """wait_until_ready copies the refreshed record back; source must come along."""
+        stub = MagicMock()
+        stub.GetVolume = AsyncMock(return_value=_ready_proto())
+        patches = _patch_volume_channel(stub)
+        with patches[0], patches[1], patches[2], patches[3]:
+            volume = Volume(volume_id="team-data")
+            assert volume.source is None
+            volume.wait_until_ready(timeout=5).result()
+        assert isinstance(volume.source, PvcVolumeSource)
+        assert volume.source.claim_name == "data"
 
     def test_get_not_found(self) -> None:
         stub = MagicMock()
@@ -186,7 +296,7 @@ class TestVolume:
         ):
             volume = Volume.create(
                 "team-data",
-                pvc=PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data"),
+                source=PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data"),
                 auth=headers,
                 base_url="https://gw.example.test",
             ).result()
@@ -214,7 +324,7 @@ class TestVolume:
         with patches[1], patches[2], patches[3]:
             Volume.create(
                 "team-data",
-                pvc=PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data"),
+                source=PvcVolumeSource(runner_id="runner-1", namespace="ml", claim_name="data"),
                 auth=provider,
                 base_url="https://gw.example.test/",
             ).result()

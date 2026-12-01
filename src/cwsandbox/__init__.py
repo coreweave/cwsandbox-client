@@ -85,7 +85,14 @@ from cwsandbox._types import (
     TlsPassthroughEndpointStatus,
     VolumeMount,
 )
-from cwsandbox._volume import PvcVolumeSource, Volume, VolumeLocality, VolumeState
+from cwsandbox._volume import (
+    ManagedVolumeSource,
+    PvcVolumeSource,
+    Volume,
+    VolumeLocality,
+    VolumeSource,
+    VolumeState,
+)
 from cwsandbox.exceptions import (
     AsyncFunctionError,
     CWSandboxAuthenticationError,
@@ -387,6 +394,7 @@ __all__ = [
     "PlacementSpillover",
     "PortRange",
     "Process",
+    "ManagedVolumeSource",
     "PvcVolumeSource",
     "RegisteredVolumeOptions",
     "ProcessResult",
@@ -456,6 +464,7 @@ __all__ = [
     "VolumeInUseError",
     "VolumeLocality",
     "VolumeMount",
+    "VolumeSource",
     "VolumeNotFoundError",
     "VolumeNotReadyError",
     "VolumeNotSnapshottableError",

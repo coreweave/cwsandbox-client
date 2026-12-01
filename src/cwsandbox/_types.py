@@ -919,8 +919,9 @@ class RegisteredVolumeOptions:
     """Mount a registered Volume into the sandbox.
 
     Attributes:
-        name: Volume name within the sandbox (referenced by the mount).
-        volume_id: Registered Volume ID.
+        name: Sandbox-local alias for this volume, used by ``VolumeMount.volume``
+            when a container mounts it. It is not the Volume's identifier.
+        volume_id: The org-level Volume to mount, as passed to ``Volume.create``.
         mount_path: Absolute path to mount into the primary container.
         sub_path: Relative path inside the volume to mount instead of its root.
             Combined with any volume-level prefix set at registration.
