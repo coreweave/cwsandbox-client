@@ -1583,6 +1583,26 @@ class FileSystemSnapshotBucketConfig:
     effective_bucket_name: str = ""
 
 
+@dataclass(frozen=True, kw_only=True)
+class PurgeResult:
+    """Outcome of ``Sandbox.purge()``.
+
+    Attributes:
+        purge_count: Sandboxes this call stopped. On a dry run, the number it
+            would stop. Sandboxes that were already stopping, or that ended
+            on their own during the call, are not counted.
+        failed_sandbox_ids: Matched sandboxes that could not be stopped.
+            Empty on a dry run.
+        retryable_failed_sandbox_ids: The subset of ``failed_sandbox_ids``
+            whose failure was transient. The SDK does not retry them; purge
+            again with the same tags to try once more.
+    """
+
+    purge_count: int
+    failed_sandbox_ids: tuple[str, ...] = ()
+    retryable_failed_sandbox_ids: tuple[str, ...] = ()
+
+
 @dataclass
 class ProcessResult:
     """Result from a completed streaming exec operation.
