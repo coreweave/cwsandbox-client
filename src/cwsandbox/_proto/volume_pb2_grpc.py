@@ -53,8 +53,8 @@ class VolumeServiceServicer(object):
     """Missing associated documentation comment in .proto file."""
 
     def CreateVolume(self, request, context):
-        """CreateVolume registers a Volume. Returns immediately in
-        VOLUME_STATE_VALIDATING; poll GetVolume for READY/ERROR.
+        """CreateVolume creates managed storage or registers an existing PVC.
+        An explicit source is required: pvc or managed. Mounts require VOLUME_STATE_READY.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -83,19 +83,18 @@ class VolumeServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def DeleteVolume(self, request, context):
-        """DeleteVolume deregisters a Volume. Deletion is asynchronous: the returned
-        resource is in VOLUME_STATE_DELETING while platform-created mount
-        plumbing is cleaned up, after which GetVolume returns NOT_FOUND. The
-        source storage and its data are never touched. Fails FAILED_PRECONDITION
-        (CWSANDBOX_VOLUME_IN_USE) while non-terminal sandboxes are attached.
+        """DeleteVolume removes a Volume. Managed storage and its data are deleted
+        after attachments are released and their access grants expire. Registered
+        PVCs retain their underlying storage and data. A Volume in use cannot be
+        deleted. PVC deregistration may complete asynchronously.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def ValidateVolume(self, request, context):
-        """ValidateVolume triggers an on-demand re-validation of the volume's
-        backing source — the same checks the platform runs periodically.
+        """ValidateVolume checks the registered backing storage. Managed validation
+        verifies its recorded storage and access policy without recreating data.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

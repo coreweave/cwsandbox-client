@@ -46,14 +46,20 @@ class Volume(_message.Message):
     def __init__(self, volume_id: _Optional[str] = ..., spec: _Optional[_Union[VolumeSpec, _Mapping]] = ..., status: _Optional[_Union[VolumeStatus, _Mapping]] = ...) -> None: ...
 
 class VolumeSpec(_message.Message):
-    __slots__ = ("pvc", "read_only", "description")
+    __slots__ = ("pvc", "managed", "read_only", "description")
     PVC_FIELD_NUMBER: _ClassVar[int]
+    MANAGED_FIELD_NUMBER: _ClassVar[int]
     READ_ONLY_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     pvc: PvcVolumeSource
+    managed: ManagedVolumeSource
     read_only: bool
     description: str
-    def __init__(self, pvc: _Optional[_Union[PvcVolumeSource, _Mapping]] = ..., read_only: bool = ..., description: _Optional[str] = ...) -> None: ...
+    def __init__(self, pvc: _Optional[_Union[PvcVolumeSource, _Mapping]] = ..., managed: _Optional[_Union[ManagedVolumeSource, _Mapping]] = ..., read_only: bool = ..., description: _Optional[str] = ...) -> None: ...
+
+class ManagedVolumeSource(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
 
 class PvcVolumeSource(_message.Message):
     __slots__ = ("runner_id", "namespace", "claim_name", "sub_path")
