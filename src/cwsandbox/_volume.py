@@ -113,9 +113,11 @@ class ManagedVolumeSource:
     sandboxes may mount it at once. Writers must close or fsync a file before
     other mounters can rely on seeing the change, and other mounts may cache
     directory listings, so coordinate concurrent writes to one file yourself.
+    Deleting the Volume deletes the storage and everything in it once no
+    sandbox is attached.
 
     Examples:
-        >>> volume = Volume.create("team-data").result()
+        >>> volume = Volume.create("team-data", source=ManagedVolumeSource()).result()
         >>> volume.wait_until_ready().result()
     """
 
@@ -128,14 +130,17 @@ class Volume:
     """An org-level shared volume, backed by one ``VolumeSource``.
 
     ``source`` is a ``ManagedVolumeSource`` (platform-provisioned storage) or a
-    ``PvcVolumeSource`` (an existing claim on one of your runners). Create
-    returns immediately in ``VALIDATING``; poll with ``wait_until_ready()`` or
-    ``get()`` until ``READY`` / ``ERROR``. Mount via ``RegisteredVolumeOptions``
-    on ``Sandbox.run(volumes=...)``.
+    ``PvcVolumeSource`` (an existing claim on one of your runners). ``pvc`` and
+    ``managed`` narrow it: each is the source when it is of that kind, else
+    ``None``. Create returns immediately in ``VALIDATING``; poll with
+    ``wait_until_ready()`` or ``get()`` until ``READY`` / ``ERROR``. Mount via
+    ``RegisteredVolumeOptions`` on ``Sandbox.run(volumes=...)``.
 
     Attributes:
         volume_id: Org-unique name chosen at create time.
         source: The backing source, or ``None`` when the server reported none.
+        pvc: ``source`` when it is a ``PvcVolumeSource``, else ``None``.
+        managed: ``source`` when it is a ``ManagedVolumeSource``, else ``None``.
         state: Lifecycle state.
         state_reason: Customer-actionable detail for non-READY states.
         locality: ``GLOBAL`` for managed storage, ``CLUSTER_LOCAL`` for a PVC.
@@ -191,13 +196,23 @@ class Volume:
 
     @property
     def pvc(self) -> PvcVolumeSource | None:
-        """Deprecated: use ``source`` and check ``isinstance(source, PvcVolumeSource)``."""
+        """``source`` when the Volume is backed by a PVC, else ``None``."""
+        return self.source if isinstance(self.source, PvcVolumeSource) else None
+
+    @pvc.setter
+    def pvc(self, value: PvcVolumeSource | None) -> None:
+        """Deprecated: the source is fixed at create; set ``source`` on a new handle."""
         warnings.warn(
-            "Volume.pvc is deprecated; use Volume.source instead.",
+            "Assigning Volume.pvc is deprecated; set Volume.source instead.",
             DeprecationWarning,
             stacklevel=2,
         )
-        return self.source if isinstance(self.source, PvcVolumeSource) else None
+        self.source = value
+
+    @property
+    def managed(self) -> ManagedVolumeSource | None:
+        """``source`` when the Volume is backed by managed storage, else ``None``."""
+        return self.source if isinstance(self.source, ManagedVolumeSource) else None
 
     def __repr__(self) -> str:
         parts = [f"volume_id={self.volume_id!r}", f"state={self.state.value}"]
@@ -228,9 +243,9 @@ class Volume:
         Args:
             volume_id: Org-unique name you choose; it is how the Volume is
                 referenced everywhere afterwards.
-            source: What backs the Volume. Defaults to ``ManagedVolumeSource()``,
-                platform-provisioned storage. Pass a ``PvcVolumeSource`` to
-                register an existing claim on one of your runners instead.
+            source: What backs the Volume: ``ManagedVolumeSource()`` for
+                platform-provisioned storage, or a ``PvcVolumeSource`` to
+                register an existing claim on one of your runners. Required.
             pvc: Deprecated alias for ``source=PvcVolumeSource(...)``.
         """
         if pvc is not None:
@@ -242,10 +257,12 @@ class Volume:
             if source is not None:
                 raise ValueError("Volume.create accepts source or the deprecated pvc, not both")
             source = pvc
+        if source is None:
+            raise ValueError("Volume.create requires source")
         future = _LoopManager.get().run_async(
             cls._create_async(
                 volume_id,
-                source=source if source is not None else ManagedVolumeSource(),
+                source=source,
                 read_only=read_only,
                 description=description,
                 request_id=request_id,
@@ -468,7 +485,12 @@ class Volume:
         timeout_seconds: float | None = None,
         auth: AuthConfig | None = None,
     ) -> OperationRef[Volume]:
-        """Deregister the Volume. Does not delete the backing PVC."""
+        """Delete the Volume.
+
+        For a ``ManagedVolumeSource`` the storage and its data are deleted once
+        no sandbox is attached. For a ``PvcVolumeSource`` only the registration
+        is removed; the claim and its data are untouched.
+        """
         future = _LoopManager.get().run_async(
             self._delete_async(
                 allow_missing=allow_missing,
