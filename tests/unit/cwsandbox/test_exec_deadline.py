@@ -14,17 +14,26 @@ import pytest
 
 from cwsandbox import Sandbox
 from cwsandbox._proto import sandbox_pb2
-from cwsandbox.exceptions import SandboxTimeoutError
+from cwsandbox.exceptions import SandboxError, SandboxTimeoutError
 
 
 class DeadlineCall:
     """A transport double that honors the supplied deadline."""
 
-    def __init__(self, timeout, *, duration=0.1, output=False, unavailable=False):
+    def __init__(
+        self,
+        timeout,
+        *,
+        duration=0.1,
+        output=False,
+        unavailable=False,
+        expired_status=grpc.StatusCode.DEADLINE_EXCEEDED,
+    ):
         self.deadline = time.monotonic() + timeout if timeout is not None else None
         self.duration = duration
         self.output = output
         self.unavailable = unavailable
+        self.expired_status = expired_status
         self.cancel = MagicMock()
 
     async def responses(self):
@@ -38,9 +47,7 @@ class DeadlineCall:
         try:
             await asyncio.wait_for(asyncio.sleep(self.duration), timeout=remaining)
         except TimeoutError:
-            raise grpc.aio.AioRpcError(
-                grpc.StatusCode.DEADLINE_EXCEEDED, (), (), "deadline exceeded"
-            ) from None
+            raise grpc.aio.AioRpcError(self.expired_status, (), (), "deadline exceeded") from None
         if self.unavailable:
             raise grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, (), (), "try again")
         yield sandbox_pb2.ExecStreamResponse(exit=sandbox_pb2.ExecStreamExit(exit_code=0))
@@ -49,14 +56,24 @@ class DeadlineCall:
         return self.responses()
 
 
-def sandbox_with_transport(*, duration=0.1, output=False, unavailable=False):
+def sandbox_with_transport(
+    *,
+    duration=0.1,
+    output=False,
+    unavailable=False,
+    expired_status=grpc.StatusCode.DEADLINE_EXCEEDED,
+):
     sandbox = Sandbox()
     sandbox._sandbox_id = "test-sandbox"
     calls = []
 
     def stream(**kwargs):
         call = DeadlineCall(
-            kwargs["timeout"], duration=duration, output=output, unavailable=unavailable
+            kwargs["timeout"],
+            duration=duration,
+            output=output,
+            unavailable=unavailable,
+            expired_status=expired_status,
         )
         calls.append(call)
         return call
@@ -72,8 +89,13 @@ def sandbox_with_transport(*, duration=0.1, output=False, unavailable=False):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("binary", [False, True])
 @pytest.mark.parametrize("output", [False, True])
-async def test_exec_deadline_expires_before_command_finishes(binary, output):
-    sandbox, prepared, calls = sandbox_with_transport(output=output)
+# grpcio can report a deadline that fires while a stdin frame is being sent as a
+# local INTERNAL ("Internal error from Core") instead of DEADLINE_EXCEEDED.
+@pytest.mark.parametrize(
+    "expired_status", [grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.INTERNAL]
+)
+async def test_exec_deadline_expires_before_command_finishes(binary, output, expired_status):
+    sandbox, prepared, calls = sandbox_with_transport(output=output, expired_status=expired_status)
     stdout, stderr = asyncio.Queue(), asyncio.Queue()
     with pytest.raises(SandboxTimeoutError):
         if binary:
@@ -91,6 +113,31 @@ async def test_exec_deadline_expires_before_command_finishes(binary, output):
             assert stdout.get_nowait() == "started\n"
         assert stdout.get_nowait() is None
         assert stderr.get_nowait() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binary", [False, True])
+async def test_internal_error_before_deadline_is_not_a_timeout(binary):
+    sandbox, prepared, _ = sandbox_with_transport()
+    internal = grpc.aio.AioRpcError(grpc.StatusCode.INTERNAL, (), (), "Internal error from Core")
+
+    class InternalCall(DeadlineCall):
+        async def responses(self):
+            raise internal
+            yield
+
+    prepared.stub.StreamExec.side_effect = lambda **kw: InternalCall(kw["timeout"])
+    with pytest.raises(SandboxError) as excinfo:
+        if binary:
+            await sandbox._exec_streaming_binary_async(
+                ["true"], timeout_seconds=10, operation="Execute command"
+            )
+        else:
+            await sandbox._exec_streaming_async(
+                ["true"], asyncio.Queue(), asyncio.Queue(), timeout_seconds=10
+            )
+    assert not isinstance(excinfo.value, SandboxTimeoutError)
+    assert "Internal error from Core" in str(excinfo.value)
 
 
 @pytest.mark.asyncio
