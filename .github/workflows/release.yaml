@@ -2,52 +2,72 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-PackageName: cwsandbox-client
 
+# Public-repo release flow. main only accepts pull requests, so instead of
+# pushing a version bump to main, release-please keeps a release PR open.
+# Merging that PR tags the release and publishes it to PyPI.
+
 name: Release
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  # ──────────────────────────────────────────────────
-  # Job 1: Version bump, tag, GitHub Release, build
-  # ──────────────────────────────────────────────────
-  release:
+  release-please:
+    if: github.ref == 'refs/heads/main'
+    runs-on: cw-static-pub-x64-4c
+    environment: release
+    # The release PR is opened by the release app, the only actor allowed to
+    # write release-please--branches--main--components--cwsandbox (the branch
+    # release-please uses for this package). GITHUB_TOKEN stays read-only.
+    permissions:
+      contents: read
+    outputs:
+      release_created: ${{ steps.release-please.outputs.release_created }}
+      tag_name: ${{ steps.release-please.outputs.tag_name }}
+    steps:
+      - name: Fetch release app credentials
+        id: doppler
+        uses: dopplerhq/secrets-fetch-action@6f470bbb4b6a3e200e9e411a0642ad7b12c09324 # v1.3.1
+        with:
+          doppler-token: ${{ secrets.DOPPLER_RELEASE_HELPER_TOKEN }}
+
+      - name: Mint release app token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ steps.doppler.outputs.CW_RELEASE_HELPER_PUBLIC_CLIENTID }}
+          private-key: ${{ steps.doppler.outputs.CW_RELEASE_HELPER_PUBLIC_APP_KEY }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Run Release Please
+        id: release-please
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
     runs-on: cw-static-pub-x64-4c
     permissions:
-      contents: write
-
-    outputs:
-      released: ${{ steps.bump-version.outputs.released }}
-      version: ${{ steps.bump-version.outputs.version }}
-      tag: ${{ steps.bump-version.outputs.tag }}
-
+      contents: read
     steps:
-      - name: Generate token for release helper
-        id: app-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2
-        with:
-          app-id: ${{ vars.CW_PYTHON_RELEASE_HELPER_APPID }}
-          private-key: ${{ secrets.CW_PYTHON_RELEASE_HELPER_APP_KEY }}
-          owner: coreweave
-
-      - name: Checkout
+      - name: Checkout release tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
-          fetch-depth: 0
-          ref: main
-          token: ${{ steps.app-token.outputs.token }}
-
-      - name: Configure git
-        run: |
-          git config --local user.email "github-actions@github.com"
-          git config --local user.name "cw-python-release-helper"
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4
@@ -57,34 +77,17 @@ jobs:
         with:
           python-version-file: ".python-version"
 
-      - name: Install project
-        run: uv sync --all-extras
-
-      - name: Bump version
-        id: bump-version
-        run: uv run semantic-release version
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-
-      - name: Publish to GitHub Release
-        if: steps.bump-version.outputs.released == 'true'
-        run: uv run semantic-release publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build dists
+        run: uv build
 
       - name: Upload dists
-        if: steps.bump-version.outputs.released == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: python-package-distributions
           path: dist/
 
-  # ──────────────────────────────────────────────────
-  # Job 2: Publish to PyPI (isolated OIDC scope)
-  # ──────────────────────────────────────────────────
   publish-pypi:
-    needs: release
-    if: needs.release.outputs.released == 'true'
+    needs: build
     runs-on: cw-static-pub-x64-4c
     permissions:
       id-token: write
@@ -100,4 +103,3 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
-
