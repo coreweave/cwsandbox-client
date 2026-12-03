@@ -25,8 +25,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: cw-static-pub-x64-4c
     environment: release
-    # The release PR is opened as cw-release-helper-public, the only actor
-    # allowed to write release-please--branches--main. GITHUB_TOKEN stays read-only.
+    # The release PR is opened by the release app, the only actor allowed to
+    # write release-please--branches--main--components--cwsandbox (the branch
+    # release-please uses for this package). GITHUB_TOKEN stays read-only.
     permissions:
       contents: read
     outputs:
