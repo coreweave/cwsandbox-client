@@ -8203,6 +8203,9 @@ class TestExecStdinReadySignal:
             result = process.result()
             assert result.returncode == 0
 
+        # stdin=True leaves the init stdin field unset, so the server attaches stdin.
+        assert not mock_call._writes[0].init.HasField("stdin")
+
         # Verify timing: stdin was received after ready was sent
         assert ready_sent_time is not None, "Ready signal was never sent"
         assert stdin_received_time is not None, "Stdin data was never received"
@@ -8388,6 +8391,11 @@ class TestExecStdinReadySignal:
 
             # Verify stdin is None when stdin=False
             assert process.stdin is None
+
+        # The init frame asks the server for no stdin, so reads see EOF.
+        init = mock_call._writes[0].init
+        assert init.HasField("stdin")
+        assert init.stdin is False
 
 
 class TestShellStreamingTTY:
