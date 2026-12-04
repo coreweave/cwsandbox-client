@@ -10266,9 +10266,13 @@ class Sandbox:
 
             Memory use stays at about one part. The sandbox needs ``/bin/sh``,
             ``tar``, ``sha256sum``, ``head``, ``wc``, ``cat``, ``mv``, ``rm``,
-            ``mkdir`` and, when compressing, ``gzip``; ``remote_path``'s
-            filesystem needs room for the archive plus the extracted files.
-            Do not run two uploads into the same ``remote_path`` at once.
+            ``mkdir``, ``touch`` and, when compressing, ``gzip``;
+            ``remote_path``'s filesystem needs room for the archive plus the
+            extracted files. Do not run two uploads into the same
+            ``remote_path`` at once. Uploads of the same tree share one
+            staging directory, which the first to finish removes, so the
+            other fails with a misleading stage (for example ``"extract"``,
+            although it extracted nothing).
 
         Examples:
             ```python

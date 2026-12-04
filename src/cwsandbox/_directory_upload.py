@@ -49,7 +49,7 @@ FINAL_TIMEOUT_SECONDS = 1800.0
 PART_MAX_ATTEMPTS = 3
 PART_RETRY_DELAYS_SECONDS = (1.0, 2.0)
 
-BASE_TOOLS = ("tar", "sha256sum", "head", "wc", "cat", "mv", "rm", "mkdir")
+BASE_TOOLS = ("tar", "sha256sum", "head", "wc", "cat", "mv", "rm", "mkdir", "touch")
 
 EXIT_MISSING_TOOLS = 20
 EXIT_NOT_WRITABLE = 21
@@ -237,7 +237,14 @@ def symlink_escapes(relative: str, target: str) -> bool:
 
 
 def manifest_bytes(entries: Sequence[UploadEntry], compress: bool) -> bytes:
-    """Canonical walk manifest; its hash is the resume key (shared with the JS SDK)."""
+    """Canonical walk manifest; its hash is the resume key (shared with the JS SDK).
+
+    The key hashes metadata only (kind, mode, size, mtime, name and link target),
+    not file content. A content edit that keeps a file's size and mtime reuses the
+    same staging directory; correctness then rests on the per-part SHA256 (a
+    changed part gets a new name and is sent again) and the whole-archive check in
+    the final step.
+    """
     lines = [MANIFEST_HEADER, "gzip" if compress else "tar"]
     for entry in entries:
         name = entry.name.encode("utf-8")

@@ -395,6 +395,44 @@ class TestUploadEndToEndWithLocalShell:
         assert (dest / "big.bin").read_bytes() == (local / "big.bin").read_bytes()
         assert not staged[0].exists()
 
+    def test_content_edit_with_same_size_and_mtime_resends_the_part(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(dirup, "PART_SIZE", 4096)
+        local, dest = tmp_path / "local", tmp_path / "dest"
+        local.mkdir()
+        big = local / "big.bin"
+        big.write_bytes(os.urandom(20000))
+        sandbox = running_sandbox()
+        remote = LocalRemote()
+
+        def interrupt(argv0: str, args: list[str], n: int) -> Any:
+            if argv0 == "cwsandbox-upload-part" and args[1] == "000002":
+                return SandboxNotRunningError("Sandbox sb-upload has been stopped")
+            return None
+
+        remote.inject = interrupt
+        with pytest.raises(SandboxNotRunningError):
+            upload(sandbox, remote, local, dest, compress=False)
+        key = dirup.scan_directory(str(local), (), False, str(dest)).key
+
+        # Part 1 carries file bytes 3584-7679 (part 0 starts with the 512-byte header).
+        before = big.stat()
+        with big.open("r+b") as f:
+            f.seek(5000)
+            old = f.read(16)
+            f.seek(5000)
+            f.write(bytes(b ^ 0xFF for b in old))
+        os.utime(big, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert dirup.scan_directory(str(local), (), False, str(dest)).key == key
+
+        remote = LocalRemote()
+        result = upload(sandbox, remote, local, dest, compress=False)
+        sent = [call[1][1] for call in remote.calls if call[0] == "cwsandbox-upload-part"]
+        assert "000000" not in sent and sent[0] == "000001"
+        assert result.resumed_bytes == 4096
+        assert (dest / "big.bin").read_bytes() == big.read_bytes()
+
     def test_stale_part_with_other_checksum_is_replaced(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
