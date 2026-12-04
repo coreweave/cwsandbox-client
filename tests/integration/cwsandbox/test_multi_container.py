@@ -165,7 +165,7 @@ def test_multi_container_shared_volume(
             assert read.returncode == 0
             assert marker in read.stdout
     except SnapshotNotSupportedError:
-        pytest.skip("Organization is not enabled for scratch / file-system snapshots")
+        pytest.skip("Scratch volumes / file-system snapshots are not available on this deployment")
     except SandboxError as exc:
         _skip_if_multi_container_unavailable(exc)
         raise
