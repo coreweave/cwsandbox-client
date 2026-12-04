@@ -503,11 +503,12 @@ class SnapshotNotReadyError(SandboxSnapshotError):
 
 
 class SnapshotNotSupportedError(SandboxSnapshotError):
-    """Raised when file-system snapshots are not enabled for the organization.
+    """Raised when the deployment, runner, or sandbox cannot take or restore snapshots.
 
-    Emitted for ``CWSANDBOX_FSS_NOT_SUPPORTED``. FSS is gated by a per-org
-    allowlist on the backend; an org not on the list cannot create, restore,
-    or manage snapshots.
+    Emitted for ``CWSANDBOX_FSS_NOT_SUPPORTED``. Common causes: the deployment
+    has no object storage or credential vending configured for snapshots, the
+    sandbox was created while snapshot storage was unavailable, or the runner
+    does not support scratch volumes or snapshot-on-delete.
     """
 
 
