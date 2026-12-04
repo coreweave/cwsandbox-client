@@ -1,6 +1,21 @@
 # CHANGELOG
 
 
+## [1.29.0](https://github.com/coreweave/cwsandbox-client/compare/v1.28.0...v1.29.0) (2026-12-03)
+
+
+### Features
+
+* **sandbox:** add Sandbox.purge for bulk stop by tags ([#217](https://github.com/coreweave/cwsandbox-client/issues/217)) ([7f638fc](https://github.com/coreweave/cwsandbox-client/commit/7f638fccfa7afecdd3f7e06bd212aa1004b1b7cc))
+* **sandbox:** filter list_snapshots by source sandbox on the server ([#212](https://github.com/coreweave/cwsandbox-client/issues/212)) ([ef02827](https://github.com/coreweave/cwsandbox-client/commit/ef0282713952c3b42db060e9d8ecd65b5054fd54))
+* **volume:** create platform-managed volumes ([678b7a9](https://github.com/coreweave/cwsandbox-client/commit/678b7a921f67b4bbc858d94c7b647a9652747ad5))
+* **volume:** create platform-managed volumes ([5619a05](https://github.com/coreweave/cwsandbox-client/commit/5619a05f7bf2dfc7991267912c5f977ed95257ee))
+
+
+### Bug Fixes
+
+* **volume:** require source and keep pvc/managed as narrowing accessors ([0cd6308](https://github.com/coreweave/cwsandbox-client/commit/0cd6308c51b0ca8464e5fc8976ebeb41b6587aaf))
+
 ## v1.28.0 (2026-11-10)
 
 ### Features
