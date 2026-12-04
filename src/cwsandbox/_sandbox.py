@@ -1683,6 +1683,19 @@ def _is_resumable_transport_error(exc: BaseException) -> bool:
     return exc.code() in _STREAMING_RESUMABLE_STATUS_CODES
 
 
+def _exec_deadline_passed(deadline: float | None) -> bool:
+    """Return True if the caller's exec deadline (a ``time.monotonic()`` value) has passed.
+
+    Use it when a StreamExec call fails with a status other than
+    ``DEADLINE_EXCEEDED``. When the deadline fires while a stdin frame is being
+    sent, grpcio fails the send and gives the call a local ``INTERNAL``
+    ("Internal error from Core") status, which can reach the caller before the
+    real ``DEADLINE_EXCEEDED``. The client set the deadline, so once it has
+    passed, the deadline is the cause whatever status the call reports.
+    """
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def _is_retryable_transient_error(exc: CWSandboxError) -> bool:
     """Return whether a translated failure belongs to the transient registry."""
     return not isinstance(exc, SandboxNotFoundError) and isinstance(exc, _RETRYABLE_POLL_EXCEPTIONS)
@@ -8457,7 +8470,9 @@ class Sandbox:
                     if response.HasField("exit") or response.HasField("error"):
                         return
             except grpc.aio.AioRpcError as e:
-                if e.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+                if e.code() == grpc.StatusCode.DEADLINE_EXCEEDED or _exec_deadline_passed(
+                    _deadline
+                ):
                     parsed = parse_error_info(e)
                     await response_queue.put(
                         SandboxTimeoutError(
@@ -8971,6 +8986,8 @@ class Sandbox:
                 raise request_error from e
             if prepared.is_direct and _is_unavailable_rpc_error(e):
                 await prepared.discard()
+            if e.code() != grpc.StatusCode.DEADLINE_EXCEEDED and _exec_deadline_passed(deadline):
+                raise SandboxRequestTimeoutError(f"{operation} timed out") from e
             replayable_stdin = stdin is None or isinstance(stdin, bytes)
             if (
                 prepared.is_direct
