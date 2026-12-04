@@ -321,6 +321,10 @@ class SandboxDefaults:
         volumes: Scratch or registered volumes (``ScratchVolumeOptions`` or
             ``RegisteredVolumeOptions``).
         runtime_class: Optional runtime-class pin (e.g. ``"gvisor"``).
+        headless_services: Give services no dedicated virtual address. Their
+            URLs are then cluster-internal and can change while RUNNING.
+            None leaves it unset. Not applied to template or from-file
+            creates.
         security_context: In-guest privilege for the single-container path.
             Not applied when ``containers=`` or ``defaults.containers`` is used.
         working_dir: Working directory for the single-container path.
@@ -381,6 +385,7 @@ class SandboxDefaults:
     services: tuple[Service, ...] | None = None
     volumes: tuple[ScratchVolumeOptions | RegisteredVolumeOptions, ...] | None = None
     runtime_class: str | None = None
+    headless_services: bool | None = None
     security_context: SecurityContext | dict[str, Any] | None = None
     working_dir: str | None = None
     object_storage_access: ObjectStorageAccess | dict[str, Any] | None = None

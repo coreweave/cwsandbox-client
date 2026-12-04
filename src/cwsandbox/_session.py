@@ -364,6 +364,7 @@ class Session:
         template_id: str | None = None,
         image_pull_credentials: ImagePullCredentials | dict[str, Any] | None = None,
         runtime_class: str | None = None,
+        headless_services: bool | None = None,
         security_context: SecurityContext | dict[str, Any] | None = None,
         working_dir: str | None = None,
         object_storage_access: ObjectStorageAccess | dict[str, Any] | None = None,
@@ -431,6 +432,9 @@ class Session:
                 each ``Container``. Not used by ``@session.function()``.
             display_name: Optional name for this sandbox. Not inherited from
                 session defaults. Same rules as ``Sandbox.run()``.
+            headless_services: Give services no dedicated virtual address.
+                Defaults to the session's ``SandboxDefaults.headless_services``.
+                See ``Sandbox.run()``.
 
         Returns:
             An unstarted Sandbox registered with the session.
@@ -499,6 +503,7 @@ class Session:
             template_id=template_id,
             image_pull_credentials=image_pull_credentials,
             runtime_class=runtime_class,
+            headless_services=headless_services,
             security_context=security_context,
             working_dir=working_dir,
             object_storage_access=object_storage_access,
@@ -758,6 +763,7 @@ class Session:
         placement_mode: PlacementMode | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         runtime_class: str | None = None,
+        headless_services: bool | None = None,
         security_context: SecurityContext | dict[str, Any] | None = None,
         working_dir: str | None = None,
         object_storage_access: ObjectStorageAccess | dict[str, Any] | None = None,
@@ -863,6 +869,7 @@ class Session:
                 placement_mode=placement_mode,
                 placement_spillover=placement_spillover,
                 runtime_class=runtime_class,
+                headless_services=headless_services,
                 security_context=security_context,
                 working_dir=working_dir,
                 object_storage_access=object_storage_access,
