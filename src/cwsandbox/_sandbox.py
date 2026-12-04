@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import codecs
 import contextlib
 import hashlib
 import inspect
@@ -8442,6 +8443,10 @@ class Sandbox:
 
         stdout_buffer: list[bytes] = []
         stderr_buffer: list[bytes] = []
+        # A frame can end inside a multi-byte character, so each stream keeps
+        # its own decoder, which holds those bytes until the next frame.
+        stdout_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         exit_code: int | None = None
 
         # Shutdown event signals request generator to stop when process exits/times out
@@ -8613,23 +8618,23 @@ class Sandbox:
 
                 elif response.HasField("output"):
                     data = response.output.data
-                    # Decode as UTF-8 for queue (replacing invalid chars)
-                    text = data.decode("utf-8", errors="replace")
                     stream_type = response.output.stream
 
                     if stream_type == sandbox_pb2.ExecStreamOutput.STREAM_STDOUT:
                         stdout_buffer.append(data)
-                        await stdout_queue.put(text)
+                        text, queue = stdout_decoder.decode(data), stdout_queue
                     elif stream_type == sandbox_pb2.ExecStreamOutput.STREAM_STDERR:
                         stderr_buffer.append(data)
-                        await stderr_queue.put(text)
+                        text, queue = stderr_decoder.decode(data), stderr_queue
                     else:
                         logger.warning(
                             "Received output with unexpected stream %s, treating as stdout",
                             stream_type,
                         )
                         stdout_buffer.append(data)
-                        await stdout_queue.put(text)
+                        text, queue = stdout_decoder.decode(data), stdout_queue
+                    if text:
+                        await queue.put(text)
 
                 elif response.HasField("exit"):
                     ready_event.set()  # Unblock stdin sender on terminal message
@@ -8650,6 +8655,11 @@ class Sandbox:
             collect_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await collect_task
+            # A character still incomplete at the end becomes U+FFFD, as in
+            # the decoded result.
+            for decoder, queue in ((stdout_decoder, stdout_queue), (stderr_decoder, stderr_queue)):
+                if tail := decoder.decode(b"", final=True):
+                    await queue.put(tail)
 
         if retry_error is not None:
             # A transient rejection before the runner emitted any frame is safe
