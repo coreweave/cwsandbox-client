@@ -251,10 +251,10 @@ sandbox = Sandbox.run(
 )
 ```
 
-**`NetworkOptions`** / **`EgressRule`** / **`IngressRule`** (`_types.py`): Deny flags (`deny_egress`, `deny_ingress`), grants via `egress` and `ingress`, and `dns_egress` (`DNSEgressMode` ALLOW/DENY for port-53 DNS; None inherits policy). `EgressRule` requires exactly one destination (`dns_name`, `cidr`, `tenant`, `any`, or `selector`). DNS names are HTTPS (TCP 443) grants: exact names (`pypi.org`) or a single leftmost wildcard (`*.pypi.org`). `"*"` is a policy ceiling, not a sandbox grant. `IngressRule` requires exactly one source (`cidr`, `tenant`, or `any`) and applies to CUSTOM-visibility ports. Port exposure is via `services=`, not this type.
+**`NetworkOptions`** / **`EgressRule`** / **`IngressRule`** (`_types.py`): Deny flags (`deny_egress`, `deny_ingress`), grants via `egress` and `ingress`, and `dns_egress` (`DNSEgressMode` ALLOW/DENY for port-53 DNS; None inherits policy). `deny_egress=True` does not block DNS: the sandbox can still resolve names through the platform resolver, which leaves a DNS exfiltration path. To lock a sandbox down, also set `dns_egress=DNSEgressMode.DENY` (see the second example below); `Sandbox.effective_dns_egress` confirms the applied mode. `EgressRule` requires exactly one destination (`dns_name`, `cidr`, `tenant`, `any`, or `selector`). DNS names are HTTPS (TCP 443) grants: exact names (`pypi.org`) or a single leftmost wildcard (`*.pypi.org`). `"*"` is a policy ceiling, not a sandbox grant. `IngressRule` requires exactly one source (`cidr`, `tenant`, or `any`) and applies to CUSTOM-visibility ports. Port exposure is via `services=`, not this type.
 
 ```python
-from cwsandbox import EgressRule, NetworkOptions, Sandbox
+from cwsandbox import DNSEgressMode, EgressRule, NetworkOptions, Sandbox
 
 sandbox = Sandbox.run(
     network=NetworkOptions(
@@ -262,6 +262,15 @@ sandbox = Sandbox.run(
             EgressRule(dns_name="pypi.org"),
             EgressRule(dns_name="*.pypi.org"),
         ],
+    ),
+)
+
+# Fully locked: no egress, no ingress, no DNS
+sandbox = Sandbox.run(
+    network=NetworkOptions(
+        deny_egress=True,
+        deny_ingress=True,
+        dns_egress=DNSEgressMode.DENY,
     ),
 )
 ```

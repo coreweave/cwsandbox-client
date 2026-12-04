@@ -774,11 +774,15 @@ class NetworkOptions:
 
     Attributes:
         deny_egress: When True, deny all declared egress (policy default unused).
-            Mutually exclusive with a non-empty ``egress`` list.
+            Mutually exclusive with a non-empty ``egress`` list. Does not
+            block DNS: the sandbox can still resolve names through the
+            platform resolver, and a lookup can carry data out. Set
+            ``dns_egress`` to ``DENY`` to close that path.
         deny_ingress: When True, deny CUSTOM ingress (policy default unused).
         egress: Egress grants (``EgressRule`` or dict).
         ingress: CUSTOM-port ingress sources (``IngressRule`` or dict).
-        dns_egress: Port-53 DNS mode (``DNSEgressMode`` or string). On create,
+        dns_egress: Port-53 DNS mode (``DNSEgressMode`` or string). ``DENY``
+            blocks DNS to the platform resolver (UDP/TCP port 53). On create,
             None or ``UNSPECIFIED`` inherits the runner policy. On update,
             None keeps the current mode and ``UNSPECIFIED`` resets it to the
             policy default.
@@ -791,6 +795,14 @@ class NetworkOptions:
                     EgressRule(dns_name="pypi.org"),
                     EgressRule(dns_name="*.pypi.org"),
                 ],
+            )
+
+        Lock the sandbox down: no egress, no ingress, no DNS::
+
+            NetworkOptions(
+                deny_egress=True,
+                deny_ingress=True,
+                dns_egress=DNSEgressMode.DENY,
             )
     """
 
