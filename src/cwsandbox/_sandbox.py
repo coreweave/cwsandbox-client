@@ -1325,6 +1325,7 @@ _FROM_FILE_UNSUPPORTED_KWARGS = frozenset(
         "containers",
         "environment_variables",
         "file_system_snapshot",
+        "headless_services",
         "instance_type",
         "mounted_files",
         "network_ids",
@@ -3022,8 +3023,8 @@ class Sandbox:
             request_id: Optional idempotency token. Auto-generated when omitted.
             display_name: Optional sandbox name. Same rules as ``run()``.
             **kwargs: Rejected. This RPC does not accept volumes, published
-                services, ``runtime_class``, ``network_ids``, or
-                ``build_contexts``.
+                services, ``runtime_class``, ``headless_services``,
+                ``network_ids``, or ``build_contexts``.
 
         Returns:
             Sandbox handle (create accepted; may still be starting).
@@ -3036,7 +3037,7 @@ class Sandbox:
                     "CreateSandboxFromFile does not accept "
                     + ", ".join(extra)
                     + "; use Sandbox.run() for volumes, published services, "
-                    "and runtime_class"
+                    "runtime_class, and headless_services"
                 )
             raise TypeError(f"run_from_file() got unexpected keyword argument(s): {bad}")
 

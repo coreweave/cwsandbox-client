@@ -113,7 +113,10 @@ class TestCreateRequest:
         assert compute._headless_services is True
 
     def test_run_from_file_rejects(self) -> None:
-        with pytest.raises(TypeError, match="headless_services"):
+        with pytest.raises(
+            TypeError,
+            match=r"CreateSandboxFromFile does not accept headless_services; use Sandbox\.run\(\)",
+        ):
             Sandbox.run_from_file(
                 b"services:\n  main:\n    image: python:3.11\n",
                 primary_service="main",
