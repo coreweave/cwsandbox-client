@@ -156,7 +156,7 @@ Any test path that may create a sandbox - directly via `Sandbox.run()`, indirect
 | File | Coverage |
 |------|----------|
 | `test_sandbox.py` | Sandbox lifecycle, file ops, exec, working_dir, scratch volume, runtime_class, TLS passthrough, HTTPS share-token. Uses `require_auth`; TLS and share-token skip when no runner advertises them. |
-| `test_dns_egress.py` | DNS-name HTTPS egress. Uses `require_auth`; skips when no runner admits names. |
+| `test_dns_egress.py` | DNS-name HTTPS egress, plus port-53 DNS mode: `deny_egress` alone still resolves, `dns_egress=DENY` blocks lookups. Uses `require_auth`; skips when no runner admits names or can enforce a DNS deny. |
 | `test_network_config.py` | NetworkConfig CRUD, precreate bind / IN_USE, live `update_network()` hostname add/remove. Uses `require_auth`; skips when the backend does not serve NetworkConfig or cannot grant names live. |
 | `test_session.py` | Session management, function execution. Uses `require_auth`. |
 | `test_file_system_snapshot.py` | FSS snapshot/fork/restore/management. Uses `require_auth`; skips gracefully on `SnapshotNotSupportedError` when the org is not FSS-enabled. |
