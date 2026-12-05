@@ -132,6 +132,12 @@ class SandboxDataProtocol(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     SANDBOX_DATA_PROTOCOL_UNSPECIFIED: _ClassVar[SandboxDataProtocol]
     SANDBOX_DATA_PROTOCOL_CONNECT_H2_V1: _ClassVar[SandboxDataProtocol]
+
+class CapacityType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CAPACITY_TYPE_UNSPECIFIED: _ClassVar[CapacityType]
+    CAPACITY_TYPE_ON_DEMAND: _ClassVar[CapacityType]
+    CAPACITY_TYPE_PREEMPTIBLE: _ClassVar[CapacityType]
 SANDBOX_MODE_UNSPECIFIED: SandboxMode
 SANDBOX_MODE_SERVERLESS: SandboxMode
 SANDBOX_MODE_CKS: SandboxMode
@@ -198,6 +204,9 @@ SANDBOX_DATA_TRANSPORT_UNSPECIFIED: SandboxDataTransport
 SANDBOX_DATA_TRANSPORT_DIRECT_MTLS: SandboxDataTransport
 SANDBOX_DATA_PROTOCOL_UNSPECIFIED: SandboxDataProtocol
 SANDBOX_DATA_PROTOCOL_CONNECT_H2_V1: SandboxDataProtocol
+CAPACITY_TYPE_UNSPECIFIED: CapacityType
+CAPACITY_TYPE_ON_DEMAND: CapacityType
+CAPACITY_TYPE_PREEMPTIBLE: CapacityType
 
 class Sandbox(_message.Message):
     __slots__ = ("sandbox_id", "spec", "status", "source_template_id", "source_template_revision", "display_name", "endpoint_share_token", "control")
@@ -220,7 +229,7 @@ class Sandbox(_message.Message):
     def __init__(self, sandbox_id: _Optional[str] = ..., spec: _Optional[_Union[SandboxSpec, _Mapping]] = ..., status: _Optional[_Union[SandboxStatus, _Mapping]] = ..., source_template_id: _Optional[str] = ..., source_template_revision: _Optional[int] = ..., display_name: _Optional[str] = ..., endpoint_share_token: _Optional[str] = ..., control: _Optional[_Union[Control, str]] = ...) -> None: ...
 
 class SandboxSpec(_message.Message):
-    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services")
+    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services", "capacity_type")
     class AnnotationsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -244,6 +253,7 @@ class SandboxSpec(_message.Message):
     NETWORK_CONFIG_ID_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_CLASS_SELECTION_FIELD_NUMBER: _ClassVar[int]
     HEADLESS_SERVICES_FIELD_NUMBER: _ClassVar[int]
+    CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     containers: _containers.RepeatedCompositeFieldContainer[Container]
     volumes: _containers.RepeatedCompositeFieldContainer[SandboxVolume]
     services: _containers.RepeatedCompositeFieldContainer[Service]
@@ -260,7 +270,8 @@ class SandboxSpec(_message.Message):
     network_config_id: str
     runtime_class_selection: _runtime_class_pb2.RuntimeClass
     headless_services: bool
-    def __init__(self, containers: _Optional[_Iterable[_Union[Container, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ...) -> None: ...
+    capacity_type: CapacityType
+    def __init__(self, containers: _Optional[_Iterable[_Union[Container, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ..., capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class SecurityContext(_message.Message):
     __slots__ = ("run_as_user", "run_as_group", "privileged", "allow_privilege_escalation", "read_only_root_filesystem", "capabilities_add", "capabilities_drop", "seccomp_profile")
@@ -379,7 +390,7 @@ class PartialContainer(_message.Message):
     def __init__(self, name: _Optional[str] = ..., image: _Optional[str] = ..., command: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., environment_variables: _Optional[_Mapping[str, str]] = ..., resources: _Optional[_Union[Resources, _Mapping]] = ..., files: _Optional[_Iterable[_Union[FileMount, _Mapping]]] = ..., volume_mounts: _Optional[_Iterable[_Union[VolumeMount, _Mapping]]] = ..., secret_stores: _Optional[_Iterable[_Union[SecretStoreReference, _Mapping]]] = ..., working_dir: _Optional[str] = ..., resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., security_context: _Optional[_Union[SecurityContext, _Mapping]] = ..., image_pull_credentials: _Optional[_Union[ImagePullCredentials, _Mapping]] = ..., primary: bool = ..., startup_probe: _Optional[_Union[Probe, _Mapping]] = ...) -> None: ...
 
 class PartialSandboxSpec(_message.Message):
-    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services")
+    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services", "capacity_type")
     class AnnotationsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -403,6 +414,7 @@ class PartialSandboxSpec(_message.Message):
     NETWORK_CONFIG_ID_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_CLASS_SELECTION_FIELD_NUMBER: _ClassVar[int]
     HEADLESS_SERVICES_FIELD_NUMBER: _ClassVar[int]
+    CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     containers: _containers.RepeatedCompositeFieldContainer[PartialContainer]
     volumes: _containers.RepeatedCompositeFieldContainer[SandboxVolume]
     services: _containers.RepeatedCompositeFieldContainer[Service]
@@ -419,10 +431,11 @@ class PartialSandboxSpec(_message.Message):
     network_config_id: str
     runtime_class_selection: _runtime_class_pb2.RuntimeClass
     headless_services: bool
-    def __init__(self, containers: _Optional[_Iterable[_Union[PartialContainer, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ...) -> None: ...
+    capacity_type: CapacityType
+    def __init__(self, containers: _Optional[_Iterable[_Union[PartialContainer, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ..., capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class SandboxStatus(_message.Message):
-    __slots__ = ("state", "state_reason", "create_time", "start_time", "end_time", "services", "resource_usage", "exit_code", "effective_resources", "effective_max_lifetime_seconds", "container_statuses", "runner_id", "runner_group_id", "effective_ingress", "effective_egress", "effective_resource_requirements", "attached_volume_ids", "effective_runtime_class", "effective_dns_egress")
+    __slots__ = ("state", "state_reason", "create_time", "start_time", "end_time", "services", "resource_usage", "exit_code", "effective_resources", "effective_max_lifetime_seconds", "container_statuses", "runner_id", "runner_group_id", "effective_ingress", "effective_egress", "effective_resource_requirements", "attached_volume_ids", "effective_runtime_class", "effective_dns_egress", "effective_capacity_type")
     STATE_FIELD_NUMBER: _ClassVar[int]
     STATE_REASON_FIELD_NUMBER: _ClassVar[int]
     CREATE_TIME_FIELD_NUMBER: _ClassVar[int]
@@ -442,6 +455,7 @@ class SandboxStatus(_message.Message):
     ATTACHED_VOLUME_IDS_FIELD_NUMBER: _ClassVar[int]
     EFFECTIVE_RUNTIME_CLASS_FIELD_NUMBER: _ClassVar[int]
     EFFECTIVE_DNS_EGRESS_FIELD_NUMBER: _ClassVar[int]
+    EFFECTIVE_CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     state: State
     state_reason: str
     create_time: _timestamp_pb2.Timestamp
@@ -461,7 +475,8 @@ class SandboxStatus(_message.Message):
     attached_volume_ids: _containers.RepeatedScalarFieldContainer[str]
     effective_runtime_class: str
     effective_dns_egress: DNSEgressMode
-    def __init__(self, state: _Optional[_Union[State, str]] = ..., state_reason: _Optional[str] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., start_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., services: _Optional[_Iterable[_Union[ServiceStatus, _Mapping]]] = ..., resource_usage: _Optional[_Union[ResourceUsage, _Mapping]] = ..., exit_code: _Optional[int] = ..., effective_resources: _Optional[_Union[Resources, _Mapping]] = ..., effective_max_lifetime_seconds: _Optional[int] = ..., container_statuses: _Optional[_Iterable[_Union[ContainerStatus, _Mapping]]] = ..., runner_id: _Optional[str] = ..., runner_group_id: _Optional[str] = ..., effective_ingress: _Optional[_Iterable[_Union[IngressRule, _Mapping]]] = ..., effective_egress: _Optional[_Iterable[_Union[EgressRule, _Mapping]]] = ..., effective_resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., attached_volume_ids: _Optional[_Iterable[str]] = ..., effective_runtime_class: _Optional[str] = ..., effective_dns_egress: _Optional[_Union[DNSEgressMode, str]] = ...) -> None: ...
+    effective_capacity_type: CapacityType
+    def __init__(self, state: _Optional[_Union[State, str]] = ..., state_reason: _Optional[str] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., start_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., services: _Optional[_Iterable[_Union[ServiceStatus, _Mapping]]] = ..., resource_usage: _Optional[_Union[ResourceUsage, _Mapping]] = ..., exit_code: _Optional[int] = ..., effective_resources: _Optional[_Union[Resources, _Mapping]] = ..., effective_max_lifetime_seconds: _Optional[int] = ..., container_statuses: _Optional[_Iterable[_Union[ContainerStatus, _Mapping]]] = ..., runner_id: _Optional[str] = ..., runner_group_id: _Optional[str] = ..., effective_ingress: _Optional[_Iterable[_Union[IngressRule, _Mapping]]] = ..., effective_egress: _Optional[_Iterable[_Union[EgressRule, _Mapping]]] = ..., effective_resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., attached_volume_ids: _Optional[_Iterable[str]] = ..., effective_runtime_class: _Optional[str] = ..., effective_dns_egress: _Optional[_Union[DNSEgressMode, str]] = ..., effective_capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class ContainerStatus(_message.Message):
     __slots__ = ("name", "state", "exit_code", "restart_count")

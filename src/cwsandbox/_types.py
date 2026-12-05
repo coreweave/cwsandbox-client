@@ -126,6 +126,18 @@ class PlacementMode(StrEnum):
     CKS = "cks"
 
 
+class CapacityType(StrEnum):
+    """Capacity type requested for a sandbox.
+
+    Attributes:
+        ON_DEMAND: Regular capacity.
+        PREEMPTIBLE: Capacity that may be interrupted.
+    """
+
+    ON_DEMAND = "on_demand"
+    PREEMPTIBLE = "preemptible"
+
+
 class PlacementSpillover(StrEnum):
     """Client-side create retry across placement modes on capacity / constraint failure.
 

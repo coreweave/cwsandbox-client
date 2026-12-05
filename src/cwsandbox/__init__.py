@@ -35,6 +35,7 @@ from cwsandbox._network_config import NetworkConfig
 from cwsandbox._sandbox import ContainerStatus, Sandbox, SandboxPage, SandboxStatus
 from cwsandbox._session import Session
 from cwsandbox._types import (
+    CapacityType,
     CidrBlock,
     Container,
     DataPlaneMode,
@@ -354,6 +355,7 @@ __all__ = [
     "CWSandboxAuthenticationError",
     "CWSandboxError",
     "CWSandboxValidationError",
+    "CapacityType",
     "CidrBlock",
     "Container",
     "ContainerStatus",

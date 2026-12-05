@@ -96,6 +96,7 @@ Properties:
 Advanced configuration kwargs (for `run()`, `run_from_template()`, `Session.sandbox()`, and `@session.function()`):
 - `create_retry_budget_seconds` - Opt-in retries for trusted runner capacity/overload rejections. Defaults to 0; finite and nonnegative. Available in SandboxDefaults and create factories. Each placement attempt has its own budget; spillover happens after that budget is exhausted. Preserves the request body/key and does not retry quota/auth/ambiguous transport errors.
 - `placement_mode` - `PlacementMode` (`serverless` / `cks`) or string; first-attempt mode when using spillover
+- `capacity_type` - `CapacityType.ON_DEMAND` or `CapacityType.PREEMPTIBLE` (or string). Unset preserves the backend default. The SDK checks `effective_capacity_type` on create and deletes a sandbox whose applied type differs, including one accepted by an older gateway that omits the echo. Template creates can override the template value; a template that echoes PREEMPTIBLE is checked even without an override.
 - `placement_spillover` - `PlacementSpillover` (`strict` default | `cks_then_serverless` | `serverless_then_cks`). On CreateSandbox failure when the primary mode cannot place the request (`CWSANDBOX_RUNNER_CAPACITY_EXHAUSTED`, `CWSANDBOX_PLACEMENT_REJECTED`, `CWSANDBOX_PLACEMENT_CONSTRAINT_UNSATISFIED`, `CWSANDBOX_NO_SUITABLE_RUNNER`, `CWSANDBOX_RUNNER_OVERLOADED`, `CWSANDBOX_RUNNER_UNAVAILABLE`, `CWSANDBOX_RESOURCE_CEILING_EXCEEDED`), retries once with the alternate mode and a new `request_id`. CKS→serverless clears `runner_ids`. `serverless_then_cks` rejects `runner_ids` at construction. Spillable reasons must carry the `cwsandbox.com` error domain. A resource-ceiling rejection must use `INVALID_ARGUMENT`; resource ceilings can differ between placement modes. Does not spill on serverless product gates, auth, or other `INVALID_ARGUMENT` reasons. Template creates (`template_id` / `run_from_template`) and `run_from_file` require `strict`.
 - `runner_ids` - CKS runner pin (rejected with serverless and with `serverless_then_cks`)
 - `services` - Typed ports via `Service` / `ServiceVisibility` / `ServiceProtocol` / `Endpoint`
@@ -164,6 +165,7 @@ Fields (all optional with sensible defaults):
 - `tags` - Tuple of tags for filtering
 - `runner_ids` - Optional CKS runner pin (tuple). Empty list clears a default; `None` inherits
 - `placement_mode` - `PlacementMode` or string (`serverless` / `cks`)
+- `capacity_type` - Default requested capacity type for direct creates (`on_demand` / `preemptible`); template and file creates do not inherit it.
 - `placement_spillover` - `PlacementSpillover` (default `strict`); see advanced kwargs above
 - `resources` - Resource configuration (`ResourceOptions | dict[str, Any] | None`)
 - `network` - Deny-flag `NetworkOptions` plus optional `egress` / `ingress` grants

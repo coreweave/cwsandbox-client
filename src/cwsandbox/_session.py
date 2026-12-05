@@ -15,6 +15,7 @@ from cwsandbox._defaults import DEFAULT_BASE_URL, SandboxDefaults, _resolve_sele
 from cwsandbox._function import RemoteFunction
 from cwsandbox._loop_manager import _LoopManager
 from cwsandbox._types import (
+    CapacityType,
     Container,
     DataPlaneMode,
     ExecOutcome,
@@ -360,6 +361,7 @@ class Session:
         ) = None,
         file_system_snapshot: FileSystemSnapshotOptions | dict[str, Any] | None = None,
         placement_mode: PlacementMode | str | None = None,
+        capacity_type: CapacityType | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         template_id: str | None = None,
         image_pull_credentials: ImagePullCredentials | dict[str, Any] | None = None,
@@ -408,6 +410,7 @@ class Session:
                 create-time hostname grants. Port exposure uses ``services=``.
             network_config_id: Bind an existing unbound ``NetworkConfig``
                 instead of ``network`` (mutually exclusive).
+            capacity_type: Requested capacity (``on_demand`` or ``preemptible``).
             file_system_snapshot: Convenience single-mount FSS options
                 (``FileSystemSnapshotOptions`` or dict). Prefer ``volumes=`` for
                 multi-volume setups.
@@ -499,6 +502,7 @@ class Session:
             volumes=volumes,
             file_system_snapshot=file_system_snapshot,
             placement_mode=placement_mode,
+            capacity_type=capacity_type,
             placement_spillover=placement_spillover,
             template_id=template_id,
             image_pull_credentials=image_pull_credentials,
@@ -761,6 +765,7 @@ class Session:
         ) = None,
         file_system_snapshot: FileSystemSnapshotOptions | dict[str, Any] | None = None,
         placement_mode: PlacementMode | str | None = None,
+        capacity_type: CapacityType | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         runtime_class: str | None = None,
         headless_services: bool | None = None,
@@ -788,6 +793,7 @@ class Session:
             profile_names: Removed in 1.x; passing a value raises ``TypeError``.
             runner_ids: Optional CKS runner pin (incompatible with serverless
                 and with ``placement_spillover='serverless_then_cks'``)
+            capacity_type: Requested capacity (``on_demand`` or ``preemptible``).
             resources: Resource configuration. Accepts ResourceOptions for separate
                 requests/limits, or a flat dict for backward-compatible Guaranteed QoS.
             mounted_files: Files to mount into the sandbox at startup. Each dict
@@ -867,6 +873,7 @@ class Session:
                 volumes=list(volumes) if volumes is not None else None,
                 file_system_snapshot=file_system_snapshot,
                 placement_mode=placement_mode,
+                capacity_type=capacity_type,
                 placement_spillover=placement_spillover,
                 runtime_class=runtime_class,
                 headless_services=headless_services,
