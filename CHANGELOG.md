@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## [1.30.0](https://github.com/coreweave/cwsandbox-client/compare/v1.29.0...v1.30.0) (2026-12-04)
+
+
+### Features
+
+* **sandbox:** add headless_services create option ([#218](https://github.com/coreweave/cwsandbox-client/issues/218)) ([53ef4ca](https://github.com/coreweave/cwsandbox-client/commit/53ef4ca1a035fed6d161e6b8aaf61ecbef444e80))
+* **sandbox:** add upload_directory with resumable parts ([#213](https://github.com/coreweave/cwsandbox-client/issues/213)) ([de78dae](https://github.com/coreweave/cwsandbox-client/commit/de78dae6b0b2dd815adb622f0ec813bd1f28d49a))
+
+
+### Bug Fixes
+
+* **exec:** close streams when command preparation fails ([#193](https://github.com/coreweave/cwsandbox-client/issues/193)) ([dce8540](https://github.com/coreweave/cwsandbox-client/commit/dce8540301814b46063a5385918144f391a18cb5))
+* **exec:** raise SandboxTimeoutError when the deadline fires mid-send ([#221](https://github.com/coreweave/cwsandbox-client/issues/221)) ([cd8dc45](https://github.com/coreweave/cwsandbox-client/commit/cd8dc4551acd27f17c72c7e3579914ff3b06fb55))
+
 ## [1.29.0](https://github.com/coreweave/cwsandbox-client/compare/v1.28.0...v1.29.0) (2026-12-03)
 
 
