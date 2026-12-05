@@ -13,8 +13,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from cwsandbox import ResourceOptions, Sandbox, SandboxControl, SandboxDefaults
 from cwsandbox._sandbox import SandboxStatus
+from cwsandbox.exceptions import SandboxError, SandboxNotFoundError
 
 _COMPOSE = Path(__file__).parent / "testdata" / "cache-api.docker-compose.yaml"
 _RESOURCES = ResourceOptions(
@@ -117,3 +120,25 @@ def test_run_from_file_container_engine(sandbox_defaults: SandboxDefaults) -> No
         ).result()
         assert evidence.returncode == 0, evidence.stderr or evidence.stdout
         assert evidence.stdout.strip() == "ready"
+
+
+def test_get_build_logs_without_a_build(sandbox_defaults: SandboxDefaults) -> None:
+    """A pull-only Compose sandbox has no failed build, so it has no build logs.
+
+    Deployments that build Compose services answer NOT_FOUND
+    (``CWSANDBOX_BUILD_LOGS_NOT_FOUND``); the others answer UNIMPLEMENTED
+    (``CWSANDBOX_NOT_IMPLEMENTED``). A real failed build is not exercised here.
+    """
+    with Sandbox.run_from_file(
+        _ENGINE_COMPOSE,
+        primary_service="main",
+        default_resources=_RESOURCES,
+        defaults=sandbox_defaults,
+    ) as sandbox:
+        with pytest.raises(SandboxError) as excinfo:
+            sandbox.get_build_logs("main").result()
+
+    err = excinfo.value
+    assert err.reason in {"CWSANDBOX_BUILD_LOGS_NOT_FOUND", "CWSANDBOX_NOT_IMPLEMENTED"}, err
+    if err.reason == "CWSANDBOX_BUILD_LOGS_NOT_FOUND":
+        assert isinstance(err, SandboxNotFoundError)

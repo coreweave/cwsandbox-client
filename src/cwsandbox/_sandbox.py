@@ -84,6 +84,7 @@ from cwsandbox._direct import (
 )
 from cwsandbox._error_info import (
     CWSANDBOX_BACKEND_UNAVAILABLE,
+    CWSANDBOX_BUILD_LOGS_NOT_FOUND,
     CWSANDBOX_COMMAND_TIMEOUT,
     CWSANDBOX_DNS_EGRESS_UNAVAILABLE,
     CWSANDBOX_ERROR_DOMAIN,
@@ -158,6 +159,7 @@ from cwsandbox._spec import (
     volumes_to_proto,
 )
 from cwsandbox._types import (
+    BuildLogs,
     Container,
     DataPlaneMode,
     DirectoryUploadResult,
@@ -1126,6 +1128,16 @@ def _translate_rpc_error(
         if reason == CWSANDBOX_SANDBOX_NOT_FOUND:
             return SandboxNotFoundError(
                 f"Sandbox '{sandbox_id}' not found" if sandbox_id else details,
+                sandbox_id=sandbox_id,
+                reason=reason,
+                metadata=metadata,
+                retry_delay=retry_delay,
+            )
+        if reason == CWSANDBOX_BUILD_LOGS_NOT_FOUND:
+            # The sandbox may still exist; keep the server's wording instead
+            # of the generic "Sandbox not found" message.
+            return SandboxNotFoundError(
+                f"{operation} failed ({reason}): {details}",
                 sandbox_id=sandbox_id,
                 reason=reason,
                 metadata=metadata,
@@ -7800,6 +7812,91 @@ class Sandbox:
             self._update_network_async(network, update_mask=update_mask, etag=etag)
         )
         return OperationRef(future)
+
+    async def _get_build_logs_async(self, service: str) -> BuildLogs:
+        """Internal async: one GetSandboxBuildLogs call. Never logs the URL.
+
+        Uses its own channel and closes it: callers usually ask after the
+        sandbox failed, when stop() or the context manager already closed the
+        sandbox's channel, and reopening that one would leave it open.
+        """
+        sandbox_id = self.sandbox_id
+        if sandbox_id is None:
+            raise SandboxNotRunningError("Sandbox has not been started")
+        auth_metadata = (
+            self._auth_metadata
+            if self._auth_metadata_resolved
+            else resolve_auth_metadata(self._auth, base_url=self._base_url)
+        )
+        request = sandbox_pb2.GetSandboxBuildLogsRequest(sandbox_id=sandbox_id, service=service)
+        target, is_secure = parse_grpc_target(self._base_url)
+        channel = create_channel(target, is_secure)
+        stub = sandbox_pb2_grpc.SandboxServiceStub(channel)  # type: ignore[no-untyped-call]
+        try:
+            response = await stub.GetSandboxBuildLogs(
+                request,
+                timeout=self._request_timeout_seconds,
+                metadata=auth_metadata,
+            )
+        except grpc.RpcError as e:
+            raise _translate_rpc_error(
+                e,
+                sandbox_id=sandbox_id,
+                operation=f"Get build logs for service '{service}'",
+            ) from e
+        finally:
+            await channel.close(grace=None)
+        return BuildLogs(
+            url=response.url,
+            expire_time=_proto_timestamp_to_datetime(response, "expire_time"),
+        )
+
+    def get_build_logs(self, service: str) -> OperationRef[BuildLogs]:
+        """Get a download link for the log of a Compose service build that failed.
+
+        For ``run_from_file()`` sandboxes with a service that needed a build.
+        A failed build ends the sandbox ``FAILED`` with a ``status_reason``
+        starting with ``build_``. Logs stay available for 24 hours after the
+        build failed, also after the sandbox is stopped or deleted. Each call
+        returns a fresh link. Does not start the sandbox.
+
+        Args:
+            service: Compose service whose build failed, as named under
+                ``services:``.
+
+        Returns:
+            OperationRef[BuildLogs]: Use .result() to block (or await). Call
+            ``read()`` on the result to download the text.
+
+        Raises:
+            ValueError: ``service`` is empty.
+            SandboxNotRunningError: The sandbox has not been started.
+            SandboxNotFoundError: ``CWSANDBOX_BUILD_LOGS_NOT_FOUND``: no
+                failed build the caller can see for this sandbox and service
+                (no such sandbox or service, someone else's, or the build has
+                not failed, including while it is still running).
+            SandboxUnavailableError: ``CWSANDBOX_BUILD_LOGS_PENDING``: the
+                logs are still being stored; retry after ``retry_delay``.
+            SandboxError: ``CWSANDBOX_BUILD_LOGS_UNAVAILABLE`` (not captured
+                or no longer stored; ``metadata`` may carry ``capture_error``
+                and ``archive_error`` codes), ``CWSANDBOX_BUILD_LOGS_EXPIRED``
+                (more than 24 hours after the build failed), or
+                ``CWSANDBOX_NOT_IMPLEMENTED`` (the deployment does not build
+                Compose services).
+
+        Examples:
+            ```python
+            sb = Sandbox.run_from_file("compose.yaml", primary_service="app")
+            try:
+                sb.wait()
+            except SandboxFailedError:
+                logs = sb.get_build_logs("app").result()
+                print(logs.read().result())
+            ```
+        """
+        if not service:
+            raise ValueError("service must be a non-empty Compose service name")
+        return OperationRef(self._loop_manager.run_async(self._get_build_logs_async(service)))
 
     async def _stream_logs_async(
         self,
