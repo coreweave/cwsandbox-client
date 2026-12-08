@@ -505,10 +505,9 @@ class SnapshotNotReadyError(SandboxSnapshotError):
 class SnapshotNotSupportedError(SandboxSnapshotError):
     """Raised when the deployment, runner, or sandbox cannot take or restore snapshots.
 
-    Emitted for ``CWSANDBOX_FSS_NOT_SUPPORTED``. Common causes: the deployment
-    has no object storage or credential vending configured for snapshots, the
-    sandbox was created while snapshot storage was unavailable, or the runner
-    does not support scratch volumes or snapshot-on-delete.
+    Emitted for ``CWSANDBOX_FSS_NOT_SUPPORTED``. Common causes: the sandbox has
+    no scratch volume, the runner does not support snapshots, or snapshot
+    storage was unavailable when the sandbox was created.
     """
 
 
