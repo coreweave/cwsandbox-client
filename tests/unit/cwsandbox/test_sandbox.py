@@ -2757,7 +2757,11 @@ class TestSandboxExec:
             assert call_kwargs["metadata"] == expected_metadata
 
     def _exec_output_frames(
-        self, frames: list[tuple[str, bytes]], *, exit_code: int | None = 0
+        self,
+        frames: list[tuple[str, bytes]],
+        *,
+        exit_code: int | None = 0,
+        error_code: str | None = None,
     ) -> tuple[list[str], list[str], ProcessResult | Exception]:
         """Run exec() over stdout/stderr frames; return the streamed chunks and the result."""
         from cwsandbox._proto import sandbox_pb2 as streaming_pb2
@@ -2771,6 +2775,7 @@ class TestSandboxExec:
         streams = {
             "stdout": streaming_pb2.ExecStreamOutput.STREAM_STDOUT,
             "stderr": streaming_pb2.ExecStreamOutput.STREAM_STDERR,
+            "unspecified": streaming_pb2.ExecStreamOutput.STREAM_UNSPECIFIED,
         }
         responses = [
             streaming_pb2.ExecStreamResponse(
@@ -2778,7 +2783,15 @@ class TestSandboxExec:
             )
             for stream, data in frames
         ]
-        if exit_code is not None:
+        if error_code is not None:
+            responses.append(
+                streaming_pb2.ExecStreamResponse(
+                    error=streaming_pb2.ExecStreamError(
+                        code=error_code, message="Output interrupted"
+                    )
+                )
+            )
+        elif exit_code is not None:
             responses.append(
                 streaming_pb2.ExecStreamResponse(
                     exit=streaming_pb2.ExecStreamExit(exit_code=exit_code)
@@ -2824,6 +2837,29 @@ class TestSandboxExec:
         assert isinstance(result, ProcessResult)
         assert result.stdout == "café\n"
         assert result.stderr == "€\n"
+
+    def test_exec_stream_unspecified_output_uses_stdout_decoder(self) -> None:
+        """Unspecified output shares stdout's decoder state and leaves stderr alone."""
+        stdout, stderr, result = self._exec_output_frames(
+            [("unspecified", b"caf\xc3"), ("stdout", b"\xa9\n")]
+        )
+
+        assert stdout == ["caf", "é\n"]
+        assert stderr == []
+        assert isinstance(result, ProcessResult)
+        assert result.stdout == "café\n"
+        assert result.stderr == ""
+
+    def test_exec_stream_flushes_incomplete_characters_on_error(self) -> None:
+        """An error flushes partial characters on both streams before result() raises."""
+        stdout, stderr, result = self._exec_output_frames(
+            [("stdout", b"ok\xe2\x82"), ("stderr", b"\xc3")], error_code="STREAM_TRUNCATED"
+        )
+
+        assert stdout == ["ok", "�"]
+        assert stderr == ["�"]
+        assert isinstance(result, SandboxExecutionError)
+        assert result.stream_code == "STREAM_TRUNCATED"
 
     def test_exec_stream_replaces_malformed_bytes(self) -> None:
         """Bytes that are not UTF-8 still become U+FFFD in the stream and the result."""
