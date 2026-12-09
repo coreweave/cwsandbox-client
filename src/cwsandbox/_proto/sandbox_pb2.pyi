@@ -997,7 +997,7 @@ class ExecStreamClose(_message.Message):
     def __init__(self) -> None: ...
 
 class ExecStreamInit(_message.Message):
-    __slots__ = ("sandbox_id", "command", "tty", "tty_width", "tty_height", "env", "container")
+    __slots__ = ("sandbox_id", "command", "tty", "tty_width", "tty_height", "env", "container", "stdin")
     class EnvEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1012,6 +1012,7 @@ class ExecStreamInit(_message.Message):
     TTY_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     ENV_FIELD_NUMBER: _ClassVar[int]
     CONTAINER_FIELD_NUMBER: _ClassVar[int]
+    STDIN_FIELD_NUMBER: _ClassVar[int]
     sandbox_id: str
     command: _containers.RepeatedScalarFieldContainer[str]
     tty: bool
@@ -1019,7 +1020,8 @@ class ExecStreamInit(_message.Message):
     tty_height: int
     env: _containers.ScalarMap[str, str]
     container: str
-    def __init__(self, sandbox_id: _Optional[str] = ..., command: _Optional[_Iterable[str]] = ..., tty: bool = ..., tty_width: _Optional[int] = ..., tty_height: _Optional[int] = ..., env: _Optional[_Mapping[str, str]] = ..., container: _Optional[str] = ...) -> None: ...
+    stdin: bool
+    def __init__(self, sandbox_id: _Optional[str] = ..., command: _Optional[_Iterable[str]] = ..., tty: bool = ..., tty_width: _Optional[int] = ..., tty_height: _Optional[int] = ..., env: _Optional[_Mapping[str, str]] = ..., container: _Optional[str] = ..., stdin: bool = ...) -> None: ...
 
 class ExecStreamResize(_message.Message):
     __slots__ = ("width", "height")

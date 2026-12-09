@@ -8470,6 +8470,10 @@ class Sandbox:
                 sandbox_id=sandbox_id,
                 command=rpc_command,
             )
+            if stdin_queue is None:
+                # Ask for no stdin so reads see EOF. Servers without the field
+                # ignore it and leave stdin open.
+                init_msg.stdin = False
             _set_request_container(init_msg, container)
             yield sandbox_pb2.ExecStreamRequest(init=init_msg)
 
@@ -8741,7 +8745,10 @@ class Sandbox:
                 Does not include time waiting for sandbox to reach RUNNING status.
             stdin: If True, enable stdin streaming. Process.stdin will be a
                 StreamWriter that can send input to the command. If False (default),
-                stdin is closed immediately and Process.stdin is None.
+                the server closes the command's stdin at start, so reads see
+                end-of-file, and Process.stdin is None. Servers that predate
+                this request leave stdin open, so a command that reads stdin
+                waits until timeout.
             container: Container name to exec into. Empty/None targets the primary.
 
         Returns:
