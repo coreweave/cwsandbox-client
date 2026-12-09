@@ -41,6 +41,7 @@ from cwsandbox import (
     ObjectStoragePermission,
     PlacementMode,
     PlacementSpillover,
+    ProcessResult,
     RegisteredVolumeOptions,
     ResourceOptions,
     Sandbox,
@@ -66,6 +67,7 @@ from cwsandbox._sandbox import (
 from cwsandbox.exceptions import (
     FieldViolation,
     SandboxError,
+    SandboxExecutionError,
     SandboxFileError,
     SandboxLogReplayGapError,
     SandboxLogResumeError,
@@ -2753,6 +2755,135 @@ class TestSandboxExec:
 
             call_kwargs = mock_stub.StreamExec.call_args[1]
             assert call_kwargs["metadata"] == expected_metadata
+
+    def _exec_output_frames(
+        self,
+        frames: list[tuple[str, bytes]],
+        *,
+        exit_code: int | None = 0,
+        error_code: str | None = None,
+    ) -> tuple[list[str], list[str], ProcessResult | Exception]:
+        """Run exec() over stdout/stderr frames; return the streamed chunks and the result."""
+        from cwsandbox._proto import sandbox_pb2 as streaming_pb2
+
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        sandbox._sandbox_id = "test-id"
+        sandbox._state = _Running(sandbox_id="test-id")
+        sandbox._channel = MagicMock()
+        sandbox._stub = MagicMock()
+
+        streams = {
+            "stdout": streaming_pb2.ExecStreamOutput.STREAM_STDOUT,
+            "stderr": streaming_pb2.ExecStreamOutput.STREAM_STDERR,
+            "unspecified": streaming_pb2.ExecStreamOutput.STREAM_UNSPECIFIED,
+        }
+        responses = [
+            streaming_pb2.ExecStreamResponse(
+                output=streaming_pb2.ExecStreamOutput(data=data, stream=streams[stream])
+            )
+            for stream, data in frames
+        ]
+        if error_code is not None:
+            responses.append(
+                streaming_pb2.ExecStreamResponse(
+                    error=streaming_pb2.ExecStreamError(
+                        code=error_code, message="Output interrupted"
+                    )
+                )
+            )
+        elif exit_code is not None:
+            responses.append(
+                streaming_pb2.ExecStreamResponse(
+                    exit=streaming_pb2.ExecStreamExit(exit_code=exit_code)
+                )
+            )
+
+        mock_call = MockStreamCall(responses=responses)
+        mock_channel, mock_stub = create_mock_channel_and_stub(mock_call)
+
+        with (
+            patch.object(sandbox, "_wait_until_running_async", new_callable=AsyncMock),
+            patch("cwsandbox._sandbox.resolve_auth_metadata", return_value=()),
+            patch("cwsandbox._sandbox.parse_grpc_target", return_value=("localhost:443", True)),
+            patch("cwsandbox._sandbox.create_channel", return_value=mock_channel),
+            patch(
+                "cwsandbox._sandbox.sandbox_pb2_grpc.SandboxServiceStub",
+                return_value=mock_stub,
+            ),
+        ):
+            process = sandbox.exec(["echo", "test"])
+            stdout = list(process.stdout)
+            stderr = list(process.stderr)
+            result: ProcessResult | Exception
+            try:
+                result = process.result()
+            except Exception as e:
+                result = e
+            return stdout, stderr, result
+
+    def test_exec_stream_keeps_characters_split_across_frames(self) -> None:
+        """A character split across frames streams whole, per stream, matching the result."""
+        stdout, stderr, result = self._exec_output_frames(
+            [
+                ("stdout", b"caf\xc3"),
+                ("stderr", b"\xe2\x82"),
+                ("stdout", b"\xa9\n"),
+                ("stderr", b"\xac\n"),
+            ]
+        )
+
+        assert stdout == ["caf", "é\n"]
+        assert stderr == ["€\n"]
+        assert isinstance(result, ProcessResult)
+        assert result.stdout == "café\n"
+        assert result.stderr == "€\n"
+
+    def test_exec_stream_unspecified_output_uses_stdout_decoder(self) -> None:
+        """Unspecified output shares stdout's decoder state and leaves stderr alone."""
+        stdout, stderr, result = self._exec_output_frames(
+            [("unspecified", b"caf\xc3"), ("stdout", b"\xa9\n")]
+        )
+
+        assert stdout == ["caf", "é\n"]
+        assert stderr == []
+        assert isinstance(result, ProcessResult)
+        assert result.stdout == "café\n"
+        assert result.stderr == ""
+
+    def test_exec_stream_flushes_incomplete_characters_on_error(self) -> None:
+        """An error flushes partial characters on both streams before result() raises."""
+        stdout, stderr, result = self._exec_output_frames(
+            [("stdout", b"ok\xe2\x82"), ("stderr", b"\xc3")], error_code="STREAM_TRUNCATED"
+        )
+
+        assert stdout == ["ok", "�"]
+        assert stderr == ["�"]
+        assert isinstance(result, SandboxExecutionError)
+        assert result.stream_code == "STREAM_TRUNCATED"
+
+    def test_exec_stream_replaces_malformed_bytes(self) -> None:
+        """Bytes that are not UTF-8 still become U+FFFD in the stream and the result."""
+        stdout, _, result = self._exec_output_frames([("stdout", b"a\xff"), ("stdout", b"\xfeb\n")])
+
+        assert "".join(stdout) == "a��b\n"
+        assert isinstance(result, ProcessResult)
+        assert result.stdout == "a��b\n"
+
+    @pytest.mark.parametrize("exit_code", [0, None], ids=["exit", "no-exit"])
+    def test_exec_stream_flushes_incomplete_character_at_end(self, exit_code: int | None) -> None:
+        """A character cut off by the end of output streams as U+FFFD, not dropped."""
+        stdout, stderr, result = self._exec_output_frames(
+            [("stdout", b"ok\xe2\x82"), ("stderr", b"\xc3")], exit_code=exit_code
+        )
+
+        assert stdout == ["ok", "�"]
+        assert stderr == ["�"]
+        if exit_code is None:
+            assert isinstance(result, SandboxExecutionError)
+        else:
+            assert isinstance(result, ProcessResult)
+            assert result.stdout == "ok�"
+            assert result.stderr == "�"
 
     def test_exec_handles_stream_error(self) -> None:
         """Test exec() handles stream errors correctly."""
