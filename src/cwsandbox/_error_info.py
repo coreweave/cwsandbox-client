@@ -131,7 +131,11 @@ CWSANDBOX_RESOURCE_CEILING_EXCEEDED = "CWSANDBOX_RESOURCE_CEILING_EXCEEDED"
 # Request-shape refusal (e.g. DeleteSandbox allow_missing + snapshot_volumes).
 CWSANDBOX_INVALID_REQUEST = "CWSANDBOX_INVALID_REQUEST"
 # CreateSandboxFromFile: leftover Compose build: or an unknown file type.
+# GetSandboxBuildLogs: the deployment does not build Compose services.
 CWSANDBOX_NOT_IMPLEMENTED = "CWSANDBOX_NOT_IMPLEMENTED"
+# GetSandboxBuildLogs (NOT_FOUND): no failed build the caller can see for this
+# sandbox and service. Other build-log reasons map by status code.
+CWSANDBOX_BUILD_LOGS_NOT_FOUND = "CWSANDBOX_BUILD_LOGS_NOT_FOUND"
 # Same request_id with different declared inputs (including YAML whitespace).
 CWSANDBOX_REQUEST_ID_CONFLICT = "CWSANDBOX_REQUEST_ID_CONFLICT"
 
