@@ -2258,7 +2258,10 @@ class Sandbox:
             object_storage_access: Temporary object-storage credentials.
             file_system_snapshot: Convenience single-mount FSS options
                 (``FileSystemSnapshotOptions`` or dict). Prefer ``volumes=`` for
-                multi-volume setups. Requires the organization to be enabled for FSS.
+                multi-volume setups. Snapshots also require a runner that
+                supports them; without that the sandbox still starts, but
+                snapshot calls raise ``SnapshotNotSupportedError`` and a restore
+                is rejected at create.
             max_timeout_seconds: Removed in 1.x; use ``request_timeout_seconds``.
             environment_variables: Environment variables to inject into the sandbox.
                 Merges with and overrides matching keys from the session defaults.
@@ -7469,9 +7472,10 @@ class Sandbox:
                 the configured mount before shutdown. The resulting snapshot ID
                 is available via the ``file_system_snapshot_id`` property after
                 the returned OperationRef resolves. Requires the sandbox to have
-                been started with a ``file_system_snapshot`` mount and the org to
-                be enabled for FSS. Raises ``SnapshotOnStopConflictError`` if a
-                stop is already in progress that will not capture a snapshot.
+                been started with a scratch volume (``volumes=`` or
+                ``file_system_snapshot``) and a runner that supports snapshots.
+                Raises ``SnapshotOnStopConflictError`` if a stop is already in
+                progress that will not capture a snapshot.
             graceful_shutdown_seconds: Time to wait for graceful shutdown. With
                 ``snapshot_on_stop=True`` this is the post-archive pod-delete
                 grace, applied *after* the snapshot completes, so the client
@@ -7605,8 +7609,9 @@ class Sandbox:
         ``Sandbox.run(file_system_snapshot=FileSystemSnapshotOptions(...,
         file_system_snapshot_id=<id>))``.
 
-        Requires the sandbox to have been started with a ``file_system_snapshot``
-        mount and the organization to be enabled for FSS.
+        Requires the sandbox to have been started with a single scratch volume
+        (``volumes=`` or ``file_system_snapshot``) and a runner that supports
+        snapshots.
 
         Prefer ``create_snapshot()`` in new code: it takes the same arguments
         and returns the full ``FileSystemSnapshot`` record instead of the ID.
@@ -7629,7 +7634,8 @@ class Sandbox:
 
         Raises:
             SandboxSnapshotError: If the snapshot fails (see subclasses for
-                ``NOT_SUPPORTED`` when the org is not enabled, quota/size, etc.).
+                ``NOT_SUPPORTED`` when the deployment, runner, or sandbox cannot
+                snapshot, quota/size, etc.).
 
         Examples:
             ```python
@@ -7669,7 +7675,7 @@ class Sandbox:
         file_system_snapshot_id=<id>))``.
 
         Requires the sandbox to have been started with a single scratch volume
-        and the organization to be enabled for FSS.
+        and a runner that supports snapshots.
 
         Args:
             wait_for_ready: Block until the snapshot reaches READY (or FAILED)
@@ -7690,7 +7696,8 @@ class Sandbox:
 
         Raises:
             SandboxSnapshotError: If the snapshot fails (see subclasses for
-                ``NOT_SUPPORTED`` when the org is not enabled, quota/size, etc.).
+                ``NOT_SUPPORTED`` when the deployment, runner, or sandbox cannot
+                snapshot, quota/size, etc.).
 
         Examples:
             ```python

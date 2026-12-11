@@ -159,7 +159,7 @@ Any test path that may create a sandbox - directly via `Sandbox.run()`, indirect
 | `test_dns_egress.py` | DNS-name HTTPS egress, plus port-53 DNS mode: `deny_egress` alone still resolves, `dns_egress=DENY` blocks lookups. Uses `require_auth`; skips when no runner admits names or can enforce a DNS deny. |
 | `test_network_config.py` | NetworkConfig CRUD, precreate bind / IN_USE, live `update_network()` hostname add/remove. Uses `require_auth`; skips when the backend does not serve NetworkConfig or cannot grant names live. |
 | `test_session.py` | Session management, function execution. Uses `require_auth`. |
-| `test_file_system_snapshot.py` | FSS snapshot/fork/restore/management. Uses `require_auth`; skips gracefully on `SnapshotNotSupportedError` when the org is not FSS-enabled. |
+| `test_file_system_snapshot.py` | FSS snapshot/fork/restore/management. Uses `require_auth`; skips gracefully on `SnapshotNotSupportedError` when the deployment or runner cannot snapshot. |
 | `test_wandb.py` | W&B metrics logging. Uses `require_auth`; live checks also need `WANDB_API_KEY`. |
 
 ## Parallel Execution

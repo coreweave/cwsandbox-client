@@ -17,7 +17,8 @@ Demonstrates:
 - Capturing a snapshot on stop and reading ``file_system_snapshot_id``
 - Managing snapshots: ``list_snapshots()`` / ``get_snapshot()`` / ``delete_snapshot()``
 
-FSS is gated per-organization on the backend. If your org is not enabled, the
+Snapshots need object storage and credential vending configured on the
+deployment. If they are not configured, or the runner cannot snapshot, the
 snapshot calls raise ``SnapshotNotSupportedError``.
 
 Usage:
@@ -86,11 +87,8 @@ def main() -> None:
                 Sandbox.delete_snapshot(snap_id, missing_ok=True).result()
                 print(f"Deleted snapshot {snap_id}")
 
-    except SnapshotNotSupportedError:
-        print(
-            "File-system snapshots are not enabled for this organization. "
-            "Contact CoreWeave to enable FSS."
-        )
+    except SnapshotNotSupportedError as e:
+        print(f"File-system snapshots are not available on this deployment: {e}")
 
 
 if __name__ == "__main__":

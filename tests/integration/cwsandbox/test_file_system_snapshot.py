@@ -4,11 +4,11 @@
 
 """Integration tests for file-system snapshots (FSS).
 
-These tests require a running CWSandbox backend AND an organization that is
-enabled for FSS (the feature is gated by a per-org allowlist). When the org is
-not enabled, the backend returns ``CWSANDBOX_FSS_NOT_SUPPORTED`` and these tests
-skip rather than fail — so they only error when the FSS logic is actually
-exercised.
+These tests require a running CWSandbox backend with object storage and
+credential vending configured for snapshots, and a runner that supports them.
+When the deployment or runner cannot snapshot, the backend returns
+``CWSANDBOX_FSS_NOT_SUPPORTED`` and these tests skip rather than fail — so they
+only error when the FSS logic is actually exercised.
 
 Set CWSANDBOX_BASE_URL and CWSANDBOX_API_KEY before running.
 """
@@ -42,16 +42,16 @@ MOUNT_PATH = "/workspace"
 
 @contextmanager
 def skip_if_fss_unsupported() -> Generator[None, None, None]:
-    """Skip the test if the org is not enabled for FSS.
+    """Skip the test if the deployment or runner cannot snapshot.
 
-    FSS is gated per-organization on the backend; an org not on the allowlist
-    gets ``SnapshotNotSupportedError``. Wrapping the FSS calls in this context
-    means the test only fails when FSS is actually enabled and the logic runs.
+    The backend raises ``SnapshotNotSupportedError`` when snapshot storage is
+    not configured or the runner lacks support. Wrapping the FSS calls in this
+    context means the test only fails when FSS is available and the logic runs.
     """
     try:
         yield
     except SnapshotNotSupportedError:
-        pytest.skip("Organization is not enabled for file-system snapshots (FSS)")
+        pytest.skip("File-system snapshots (FSS) are not available on this deployment")
 
 
 def _fss_options(**overrides: object) -> FileSystemSnapshotOptions:
