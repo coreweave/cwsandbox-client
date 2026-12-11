@@ -11,6 +11,7 @@ from typing import Any
 
 from cwsandbox._auth import AuthConfig
 from cwsandbox._types import (
+    CapacityType,
     Container,
     DataPlaneMode,
     FileSystemSnapshotOptions,
@@ -309,6 +310,8 @@ class SandboxDefaults:
             explicitly clear any default; pass None (the default) to inherit
             any configured default. Incompatible with serverless placement.
         placement_mode: ``PlacementMode`` (``serverless`` / ``cks``) or string.
+        capacity_type: Default capacity type for direct creates. Template and
+            file creates do not inherit it.
         placement_spillover: ``PlacementSpillover`` policy for a one-shot create
             retry on the alternate mode when the primary fails with a spillable
             capacity, placement, or resource-ceiling reason. Default ``STRICT``
@@ -379,6 +382,7 @@ class SandboxDefaults:
     tags: tuple[str, ...] = field(default_factory=tuple)
     runner_ids: tuple[str, ...] | None = None
     placement_mode: PlacementMode | str | None = None
+    capacity_type: CapacityType | str | None = None
     placement_spillover: PlacementSpillover | str = PlacementSpillover.STRICT
     resources: ResourceOptions | dict[str, Any] | None = None
     network: NetworkOptions | None = None

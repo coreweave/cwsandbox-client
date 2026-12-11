@@ -159,6 +159,7 @@ from cwsandbox._spec import (
     volumes_to_proto,
 )
 from cwsandbox._types import (
+    CapacityType,
     Container,
     DataPlaneMode,
     DirectoryUploadResult,
@@ -2166,6 +2167,7 @@ class Sandbox:
         file_system_snapshot: FileSystemSnapshotOptions | dict[str, Any] | None = None,
         max_timeout_seconds: int | None = None,
         placement_mode: PlacementMode | str | None = None,
+        capacity_type: CapacityType | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         services: list[Service] | tuple[Service, ...] | None = None,
         volumes: (
@@ -2235,6 +2237,8 @@ class Sandbox:
                 ``SandboxDefaults.network`` is not applied. Templates accept it
                 as an override; ``run_from_file`` and ``@session.function`` do not.
             placement_mode: ``PlacementMode`` or string (``serverless`` / ``cks``).
+            capacity_type: ``CapacityType`` or string (``on_demand`` /
+                ``preemptible``). Unset leaves the backend default in place.
             placement_spillover: ``PlacementSpillover`` or string. Default
                 ``strict`` (no create retry). Non-strict modes retry CreateSandbox
                 once on the alternate mode when the primary cannot place the
@@ -2442,6 +2446,7 @@ class Sandbox:
         self._start_kwargs: dict[str, Any] = {}
         self._create_request_id: str | None = None
         self._placement_mode: PlacementMode | None = None
+        self._capacity_type: CapacityType | None = None
         self._placement_spillover: PlacementSpillover = PlacementSpillover.STRICT
         self._services: list[Service] | None = None
         self._template_id: str | None = None
@@ -2520,6 +2525,13 @@ class Sandbox:
         elif not from_template and self._defaults.placement_mode is not None:
             pm = self._defaults.placement_mode
             self._placement_mode = PlacementMode(pm.lower()) if isinstance(pm, str) else pm
+        requested_capacity = (
+            capacity_type
+            if capacity_type is not None or skip_spec_defaults
+            else self._defaults.capacity_type
+        )
+        if requested_capacity is not None:
+            self._capacity_type = CapacityType(requested_capacity.lower())
         if placement_spillover is not None:
             self._placement_spillover = _normalize_placement_spillover(placement_spillover)
         elif from_template or from_file:
@@ -2703,6 +2715,7 @@ class Sandbox:
         file_system_snapshot: FileSystemSnapshotOptions | dict[str, Any] | None = None,
         max_timeout_seconds: int | None = None,
         placement_mode: PlacementMode | str | None = None,
+        capacity_type: CapacityType | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         services: list[Service] | tuple[Service, ...] | None = None,
         volumes: (
@@ -2774,6 +2787,7 @@ class Sandbox:
                 ``SandboxDefaults.network`` is not applied. Templates accept it
                 as an override; ``run_from_file`` and ``@session.function`` do not.
             placement_mode: ``PlacementMode`` or string (``serverless`` / ``cks``).
+            capacity_type: Requested capacity (``on_demand`` or ``preemptible``).
             placement_spillover: ``PlacementSpillover`` or string. Default
                 ``strict``. See ``Sandbox.__init__``.
             services: Typed service ports (``Service`` list/tuple).
@@ -2872,6 +2886,7 @@ class Sandbox:
             file_system_snapshot=file_system_snapshot,
             max_timeout_seconds=max_timeout_seconds,
             placement_mode=placement_mode,
+            capacity_type=capacity_type,
             placement_spillover=placement_spillover,
             services=services,
             volumes=volumes,
@@ -3192,6 +3207,7 @@ class Sandbox:
         sandbox._start_kwargs = {}
         sandbox._create_request_id = None
         sandbox._placement_mode = None
+        sandbox._capacity_type = None
         sandbox._placement_spillover = PlacementSpillover.STRICT
         sandbox._services = None
         sandbox._template_id = None
@@ -5472,6 +5488,35 @@ class Sandbox:
 
                 view = _SandboxView(response)
                 sandbox_id = str(view.sandbox_id)
+                requested_capacity = self._capacity_type
+                if requested_capacity is None and template_id:
+                    capacity = view._sandbox.spec.capacity_type
+                    if capacity == sandbox_pb2.CAPACITY_TYPE_PREEMPTIBLE:
+                        requested_capacity = CapacityType.PREEMPTIBLE
+                if requested_capacity is not None:
+                    applied = view._sandbox.status.effective_capacity_type
+                    expected = sandbox_pb2.CapacityType.Value(
+                        f"CAPACITY_TYPE_{requested_capacity.name}"
+                    )
+                    if applied != expected:
+                        self._clear_accepted_create_request()
+                        error = SandboxError(
+                            f"Sandbox {sandbox_id} applied capacity type "
+                            f"{sandbox_pb2.CapacityType.Name(applied)}, expected "
+                            f"{sandbox_pb2.CapacityType.Name(expected)}"
+                        )
+                        try:
+                            await self._stub.DeleteSandbox(
+                                sandbox_pb2.DeleteSandboxRequest(
+                                    sandbox_id=sandbox_id, allow_missing=True
+                                ),
+                                timeout=self._request_timeout_seconds,
+                                metadata=self._auth_metadata,
+                            )
+                        except grpc.RpcError as cleanup_error:
+                            error.add_note(f"Failed to delete sandbox {sandbox_id}")
+                            raise error from cleanup_error
+                        raise error
                 self._sandbox_id = sandbox_id
                 self._status_updated_at = datetime.now(UTC)
                 self._state = _Starting(sandbox_id=sandbox_id)
@@ -6088,6 +6133,11 @@ class Sandbox:
             spec.runtime_class = self._runtime_class
         if self._headless_services is not None:
             spec.headless_services = self._headless_services
+        if self._capacity_type is not None:
+            spec.capacity_type = cast(
+                sandbox_pb2.CapacityType,
+                sandbox_pb2.CapacityType.Value(f"CAPACITY_TYPE_{self._capacity_type.name}"),
+            )
         if self._object_storage_access is not None:
             spec.object_storage_access.CopyFrom(
                 object_storage_to_proto(self._object_storage_access)
@@ -6194,6 +6244,8 @@ class Sandbox:
             overrides.runtime_class = self._runtime_class
         if self._headless_services is not None:
             overrides.headless_services = self._headless_services
+        if self._capacity_type is not None:
+            overrides.capacity_type = spec.capacity_type
         if self._object_storage_access is not None:
             overrides.object_storage_access.CopyFrom(spec.object_storage_access)
         return sandbox_pb2.CreateSandboxFromTemplateRequest(

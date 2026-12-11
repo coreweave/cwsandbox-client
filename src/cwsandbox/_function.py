@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar
 
 from cwsandbox._defaults import DEFAULT_TEMP_DIR
 from cwsandbox._types import (
+    CapacityType,
     DataPlaneMode,
     FileSystemSnapshotOptions,
     NetworkOptions,
@@ -92,6 +93,7 @@ class RemoteFunction(Generic[P, R]):
         volumes: list[Any] | None = None,
         file_system_snapshot: FileSystemSnapshotOptions | dict[str, Any] | None = None,
         placement_mode: Any | None = None,
+        capacity_type: CapacityType | str | None = None,
         placement_spillover: PlacementSpillover | str | None = None,
         runtime_class: str | None = None,
         headless_services: bool | None = None,
@@ -111,6 +113,7 @@ class RemoteFunction(Generic[P, R]):
             container_image: Override container image for this function
             temp_dir: Directory for temporary payload/result files in sandbox
             runner_ids: Optional list of runner IDs
+            capacity_type: Requested sandbox capacity type.
             resources: Resource configuration. Accepts ResourceOptions for separate
                 requests/limits, or a flat dict for backward-compatible Guaranteed QoS.
             mounted_files: Files to mount into the sandbox at startup. Each dict
@@ -162,6 +165,7 @@ class RemoteFunction(Generic[P, R]):
         self._services = services
         self._volumes = volumes
         self._placement_mode = placement_mode
+        self._capacity_type = capacity_type
         self._placement_spillover = placement_spillover
         self._file_system_snapshot = file_system_snapshot
         self._runtime_class = runtime_class
@@ -292,6 +296,8 @@ class RemoteFunction(Generic[P, R]):
             sandbox_kwargs["volumes"] = self._volumes
         if self._placement_mode is not None:
             sandbox_kwargs["placement_mode"] = self._placement_mode
+        if self._capacity_type is not None:
+            sandbox_kwargs["capacity_type"] = self._capacity_type
         if self._placement_spillover is not None:
             sandbox_kwargs["placement_spillover"] = self._placement_spillover
         if self._file_system_snapshot is not None:
