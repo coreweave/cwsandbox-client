@@ -656,6 +656,82 @@ class TestSnapshotOnStopConflict:
         with pytest.raises(SnapshotOnStopConflictError, match="already stopped"):
             sandbox.stop(snapshot_on_stop=True).result()
 
+    def test_plain_cleanup_after_poll_timeout_preserves_snapshot_scope(self) -> None:
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        sandbox._sandbox_id = "sb-1"
+        sandbox._state = _Running(sandbox_id="sb-1")
+        sandbox._scratch_volume_names = ("workspace",)
+        sandbox._channel = MagicMock()
+        sandbox._channel.close = AsyncMock()
+        stub = MagicMock()
+        sandbox._stub = stub
+        stub.DeleteSandbox = AsyncMock(
+            return_value=sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-shared"])
+        )
+        stub.GetFileSystemSnapshot = AsyncMock(return_value=_ready_snapshot_proto("fss-shared"))
+        terminal = sandbox_module._as_sandbox_view(
+            sandbox_pb2.Sandbox(
+                sandbox_id="sb-1",
+                status=sandbox_pb2.SandboxStatus(state=sandbox_pb2.STATE_COMPLETED, exit_code=0),
+            )
+        )
+        with patch.object(
+            sandbox, "_poll_with_retry", side_effect=[SandboxTimeoutError("timeout"), terminal]
+        ):
+            with pytest.raises(SandboxTimeoutError):
+                sandbox.stop(snapshot_on_stop=True).result()
+            # Cleanup only observes termination after the snapshot was accepted.
+            sandbox.stop().result()
+
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope="user").result()
+        sandbox.stop(snapshot_on_stop=True, snapshot_scope="tenant_org").result()
+        assert sandbox.file_system_snapshot_id == "fss-shared"
+        stub.DeleteSandbox.assert_awaited_once()
+
+    async def test_failed_archive_retry_cannot_join_plain_cleanup(self) -> None:
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        sandbox._sandbox_id = "sb-1"
+        sandbox._state = _Running(sandbox_id="sb-1")
+        sandbox._scratch_volume_names = ("workspace",)
+        sandbox._channel = MagicMock()
+        sandbox._channel.close = AsyncMock()
+        stub = MagicMock()
+        sandbox._stub = stub
+        stub.DeleteSandbox = AsyncMock(
+            return_value=sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-failed"])
+        )
+        stub.GetFileSystemSnapshot = AsyncMock(
+            return_value=sandbox_pb2.FileSystemSnapshot(
+                file_system_snapshot_id="fss-failed", state=sandbox_pb2.SNAPSHOT_STATE_FAILED
+            )
+        )
+        with pytest.raises(SandboxSnapshotError):
+            await sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def observe() -> None:
+            started.set()
+            await release.wait()
+
+        with patch.object(sandbox, "_await_terminal_after_stop", side_effect=observe):
+            cleanup = asyncio.create_task(sandbox._stop_async())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                with pytest.raises(SnapshotOnStopConflictError, match="plain stop"):
+                    await asyncio.wait_for(
+                        sandbox._stop_async(
+                            snapshot_on_stop=True, snapshot_scope=ResourceScope.USER
+                        ),
+                        timeout=2,
+                    )
+            finally:
+                release.set()
+                await cleanup
+        stub.DeleteSandbox.assert_awaited_once()
+
     def test_idempotent_when_snapshot_already_captured(self) -> None:
         # A prior snapshot-on-stop already produced an ID; a repeat request is
         # convergent (the snapshot the caller asked for exists), so it returns
@@ -664,7 +740,7 @@ class TestSnapshotOnStopConflict:
         sandbox._sandbox_id = "sb-1"
         sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
         sandbox._file_system_snapshot_id = "fss-prior"
-        sandbox._stop_snapshot_scope = ResourceScope.TENANT_ORG
+        sandbox._file_system_snapshot_scope = ResourceScope.TENANT_ORG
         sandbox.stop(snapshot_on_stop=True).result()
         sandbox.stop(snapshot_on_stop=True, snapshot_scope="tenant_org").result()
         with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):

@@ -2658,7 +2658,7 @@ class Sandbox:
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_lock = asyncio.Lock()
         self._stop_owned: bool = False
-        # Effective scope for coalescing snapshot stops. None denotes a plain stop.
+        # Only the current stop task can accept callers waiting for a snapshot.
         self._stop_snapshot_scope: ResourceScope | None = None
         # Set when a caller invokes stop(missing_ok=True) on a sandbox that
         # is already draining (observe-only path). Widens the NOT_FOUND
@@ -2675,6 +2675,7 @@ class Sandbox:
         # Snapshot ID produced by stop(snapshot_on_stop=True), set when the
         # Stop response reports it. None until then.
         self._file_system_snapshot_id: str | None = None
+        self._file_system_snapshot_scope: ResourceScope | None = None
 
         # Execution statistics for metrics (protected by _exec_stats_lock)
         self._exec_stats_lock = threading.Lock()
@@ -3252,6 +3253,7 @@ class Sandbox:
         sandbox._accepted_create_rpc = None
         sandbox._dns_egress_names = ()
         sandbox._file_system_snapshot_id = None
+        sandbox._file_system_snapshot_scope = None
         sandbox._file_system_snapshot_ids = ()
         sandbox._spec_containers = ()
         sandbox._container_statuses = ()
@@ -7286,6 +7288,7 @@ class Sandbox:
                 snapshot_ids = list(getattr(response, "file_system_snapshot_ids", ()) or ())
                 if snapshot_ids:
                     self._file_system_snapshot_id = snapshot_ids[0]
+                    self._file_system_snapshot_scope = self._stop_snapshot_scope
                     self._file_system_snapshot_ids = tuple(snapshot_ids)
 
                 response_has_sandbox = hasattr(response, "HasField") and response.HasField(
@@ -7357,6 +7360,7 @@ class Sandbox:
             )
         if self._stop_task is task:
             self._stop_task = None
+            self._stop_snapshot_scope = None
 
     def _reject_unsatisfiable_snapshot_on_stop(
         self, scope: ResourceScope = ResourceScope.TENANT_ORG
@@ -7372,39 +7376,32 @@ class Sandbox:
         was never started has no mount to archive, so it is left to the normal
         no-op path rather than raising here.
         """
-        if (
-            (self._stop_task is not None or self._file_system_snapshot_id is not None)
-            and self._stop_snapshot_scope is not None
-            and self._stop_snapshot_scope != scope
-        ):
-            raise SnapshotOnStopConflictError(
-                "Cannot snapshot on stop: a stop with a different snapshot scope already started."
-            )
-        # Already terminal: a snapshot captured by a prior snapshot-on-stop
-        # makes this idempotently satisfiable; otherwise the sandbox is gone
-        # with no archive.
         if self._is_done:
-            if self._file_system_snapshot_id is not None:
-                return
             if self._is_cancelled:
                 return
-            raise SnapshotOnStopConflictError(
-                "Cannot snapshot on stop: sandbox has already stopped."
-            )
-        # A stop this caller would join is already in flight. Joining is safe
-        # only when that stop is itself capturing a snapshot.
-        if self._stop_task is not None and not self._stop_task.done():
-            if self._stop_snapshot_scope is not None:
-                return
-            raise SnapshotOnStopConflictError(
-                "Cannot snapshot on stop: a plain stop is already in progress for this sandbox."
-            )
-        # Draining (TERMINATING) with no stop task we own: the backend is
-        # already tearing the sandbox down (external stop, TTL, or a
-        # poller-observed termination), so no snapshot RPC will be sent.
-        if self._is_stopping:
+            if self._file_system_snapshot_id is None:
+                raise SnapshotOnStopConflictError(
+                    "Cannot snapshot on stop: sandbox has already stopped."
+                )
+            # A plain cleanup may have observed termination after the archive
+            # was accepted. Only the scope saved with the ID applies here.
+            existing_scope = self._file_system_snapshot_scope
+        elif self._stop_task is not None and not self._stop_task.done():
+            if self._stop_snapshot_scope is None:
+                raise SnapshotOnStopConflictError(
+                    "Cannot snapshot on stop: a plain stop is already in progress for this sandbox."
+                )
+            existing_scope = self._stop_snapshot_scope
+        elif self._is_stopping:
             raise SnapshotOnStopConflictError(
                 "Cannot snapshot on stop: sandbox is already terminating."
+            )
+        else:
+            return
+
+        if existing_scope != scope:
+            raise SnapshotOnStopConflictError(
+                "Cannot snapshot on stop: a stop with a different snapshot scope already started."
             )
 
     async def _stop_async(
