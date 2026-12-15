@@ -125,6 +125,9 @@ def test_bind_precreated_config(
     with Sandbox.run(defaults=sandbox_defaults, network_config_id=config_id) as sandbox:
         sandbox.wait()
         assert sandbox.network_config_id == config_id
+        bound = NetworkConfig.get(config_id).result()
+        assert bound.sandbox_id == sandbox.sandbox_id
+        assert not bound.platform_managed
         with pytest.raises(NetworkConfigInUseError):
             Sandbox.run(defaults=sandbox_defaults, network_config_id=config_id).wait()
 
@@ -137,6 +140,9 @@ def test_update_network_adds_and_removes_hostname(sandbox_defaults: SandboxDefau
         if sandbox.network_config_id is None:
             pytest.skip("backend did not report a NetworkConfig for the sandbox")
         assert sandbox.network_config_id.startswith("nc-")
+        managed = NetworkConfig.get(sandbox.network_config_id).result()
+        assert managed.platform_managed
+        assert managed.sandbox_id == sandbox.sandbox_id
         if _https_get(sandbox, f"https://{GRANTED}", timeout=8.0) == 0:
             pytest.skip(f"policy default already allows {GRANTED}; grant is not observable")
         try:
