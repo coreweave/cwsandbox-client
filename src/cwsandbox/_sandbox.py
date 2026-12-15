@@ -140,6 +140,7 @@ from cwsandbox._network import (
 )
 from cwsandbox._network_config import NetworkConfig, _update_network_config_async
 from cwsandbox._proto import (
+    resource_scope_pb2,
     sandbox_pb2,
     sandbox_pb2_grpc,
     settings_pb2,
@@ -190,6 +191,7 @@ from cwsandbox._types import (
     PurgeResult,
     RegisteredVolumeOptions,
     ResourceOptions,
+    ResourceScope,
     SandboxControl,
     SandboxFileType,
     ScratchVolumeOptions,
@@ -398,6 +400,24 @@ def _fss_status_from_proto(value: int) -> FileSystemSnapshotStatus:
         return FileSystemSnapshotStatus.UNSPECIFIED
 
 
+def _scope_to_proto(scope: ResourceScope | str | None) -> resource_scope_pb2.ResourceScope:
+    value = ResourceScope.UNSPECIFIED if scope is None else ResourceScope(scope)
+    return {
+        ResourceScope.UNSPECIFIED: resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED,
+        ResourceScope.TENANT_ORG: resource_scope_pb2.RESOURCE_SCOPE_TENANT_ORG,
+        ResourceScope.USER: resource_scope_pb2.RESOURCE_SCOPE_USER,
+    }[value]
+
+
+def _scope_from_proto(value: int) -> ResourceScope:
+    try:
+        name = resource_scope_pb2.ResourceScope.Name(value).removeprefix("RESOURCE_SCOPE_")
+        return ResourceScope[name]
+    except (ValueError, KeyError):
+        logger.warning("Unknown resource scope %s, treating as UNSPECIFIED", value)
+        return ResourceScope.UNSPECIFIED
+
+
 def _fss_trigger_from_proto(value: int) -> FileSystemSnapshotTrigger:
     """Convert a proto SnapshotTrigger enum to the SDK enum."""
     try:
@@ -439,6 +459,8 @@ def _snapshot_from_proto(proto: sandbox_pb2.FileSystemSnapshot) -> FileSystemSna
         size_bytes=proto.size_bytes,
         source_sandbox_id=proto.source_sandbox_id,
         trigger=_fss_trigger_from_proto(proto.trigger),
+        scope=_scope_from_proto(proto.scope),
+        create_user_id=proto.create_user_id,
         request_id=proto.request_id,
         object_bucket=proto.object_bucket,
         source_volume_name=proto.source_volume_name,
@@ -694,6 +716,7 @@ async def _create_snapshot_via_stub(
     auth_metadata: tuple[tuple[str, str], ...],
     timeout: float,
     scratch_volume_name: str | None = None,
+    scope: resource_scope_pb2.ResourceScope = resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED,
 ) -> FileSystemSnapshot:
     """Call CreateFileSystemSnapshot on ``stub``; return the new snapshot record.
 
@@ -701,7 +724,7 @@ async def _create_snapshot_via_stub(
     (likely still CREATING). When True, poll GetFileSystemSnapshot until
     READY/FAILED and return the READY record.
     """
-    request = sandbox_pb2.CreateFileSystemSnapshotRequest(sandbox_id=sandbox_id)
+    request = sandbox_pb2.CreateFileSystemSnapshotRequest(sandbox_id=sandbox_id, scope=scope)
     if request_id:
         request.request_id = request_id
     if scratch_volume_name:
@@ -2635,10 +2658,8 @@ class Sandbox:
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_lock = asyncio.Lock()
         self._stop_owned: bool = False
-        # Whether the in-flight shared stop task (when _stop_task is set) was
-        # created for a snapshot-on-stop. Read under _stop_lock to decide
-        # whether a later snapshot-on-stop caller can safely join it.
-        self._stop_snapshot_requested: bool = False
+        # Effective scope for coalescing snapshot stops. None denotes a plain stop.
+        self._stop_snapshot_scope: ResourceScope | None = None
         # Set when a caller invokes stop(missing_ok=True) on a sandbox that
         # is already draining (observe-only path). Widens the NOT_FOUND
         # retry gate in _do_poll_complete so the observe-only waiter treats
@@ -3244,6 +3265,7 @@ class Sandbox:
         sandbox._complete_lock = asyncio.Lock()
         sandbox._grace_pending_response = None
         sandbox._stop_task = None
+        sandbox._stop_snapshot_scope = None
         sandbox._stop_lock = asyncio.Lock()
         sandbox._stop_owned = False
         sandbox._missing_ok_observe = False
@@ -4036,8 +4058,8 @@ class Sandbox:
     ) -> OperationRef[FileSystemSnapshot]:
         """Fetch a file-system snapshot (FSS) record by ID.
 
-        Snapshots are org-scoped: any snapshot owned by your organization is
-        visible, regardless of which sandbox created it.
+        A snapshot outside your visibility returns the same error as a
+        missing snapshot.
 
         Args:
             file_system_snapshot_id: The snapshot ID to fetch.
@@ -4105,19 +4127,21 @@ class Sandbox:
         *,
         source_sandbox_id: str | None = None,
         status: FileSystemSnapshotStatus | str | None = None,
+        scope: ResourceScope | str | None = None,
         base_url: str | None = None,
         auth: AuthConfig | None = None,
         timeout_seconds: float | None = None,
     ) -> OperationRef[builtins.list[FileSystemSnapshot]]:
-        """List file-system snapshots (FSS) for the organization.
+        """List all file-system snapshots visible to the caller.
 
-        Snapshots are org-scoped and the listing is auto-paginated. The
-        ``source_sandbox_id`` filter is sent to the server, so only that
-        sandbox's snapshots are fetched. The ``status`` filter is applied
+        The server filters by source and scope on every page. The SDK
+        collects all pages. The ``status`` filter is applied
         client-side (the backend list RPC does not filter by status).
 
         Args:
             source_sandbox_id: If set, only snapshots captured from this sandbox.
+            scope: Filter by ``ResourceScope.USER`` or ``ResourceScope.TENANT_ORG``.
+                Omit to include all visible scopes.
             status: If set, only snapshots in this status (FileSystemSnapshotStatus
                 or its string value).
             base_url: Override API URL (default: CWSANDBOX_BASE_URL env or default).
@@ -4139,6 +4163,7 @@ class Sandbox:
         future = _LoopManager.get().run_async(
             cls._list_snapshots_async(
                 source_sandbox_id=source_sandbox_id,
+                scope=scope,
                 status=status,
                 base_url=base_url,
                 auth=auth,
@@ -4153,11 +4178,12 @@ class Sandbox:
         *,
         source_sandbox_id: str | None = None,
         status: FileSystemSnapshotStatus | str | None = None,
+        scope: ResourceScope | str | None = None,
         base_url: str | None = None,
         auth: AuthConfig | None = None,
         timeout_seconds: float | None = None,
     ) -> builtins.list[FileSystemSnapshot]:
-        """Internal async: list snapshots, filtering by source on the server."""
+        """Internal async: list snapshots, filtering by source and scope on the server."""
         effective_base_url = (
             base_url or os.environ.get("CWSANDBOX_BASE_URL") or DEFAULT_BASE_URL
         ).rstrip("/")
@@ -4176,10 +4202,10 @@ class Sandbox:
                 # Build the request inside the attempt: paginate_async mutates
                 # page_token in place, so a retry must start from a fresh
                 # request (page 1) rather than resuming from the last token.
-                # The server ties each page token to source_sandbox_id, so the
-                # filter stays on the request for every page.
+                # Page tokens are bound to both source_sandbox_id and scope.
                 request = sandbox_pb2.ListFileSystemSnapshotsRequest(
-                    source_sandbox_id=source_sandbox_id or ""
+                    source_sandbox_id=source_sandbox_id or "",
+                    scope=_scope_to_proto(scope),
                 )
                 try:
                     return await paginate_async(
@@ -7098,6 +7124,7 @@ class Sandbox:
         self,
         *,
         snapshot_on_stop: bool = False,
+        snapshot_scope: ResourceScope | None = None,
         graceful_shutdown_seconds: float = DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
         missing_ok: bool = False,
         wait_for_ready: bool = True,
@@ -7105,7 +7132,7 @@ class Sandbox:
     ) -> None:
         """Body of the shared _stop_task: send Stop RPC, poll to terminal, cleanup.
 
-        Only the first caller's parameters (snapshot_on_stop,
+        Only the first caller's parameters (snapshot_on_stop, snapshot_scope,
         graceful_shutdown_seconds, wait_for_ready, request_id) are used.
         Later stop() calls join the existing task.
         """
@@ -7175,6 +7202,7 @@ class Sandbox:
                     sandbox_id=sandbox_id,
                     grace_period_seconds=grace_seconds,
                     snapshot_volumes=snapshot_volumes,
+                    snapshot_scope=_scope_to_proto(snapshot_scope),
                     allow_missing=bool(missing_ok),
                 )
                 if snapshot_on_stop and request_id:
@@ -7330,7 +7358,9 @@ class Sandbox:
         if self._stop_task is task:
             self._stop_task = None
 
-    def _reject_unsatisfiable_snapshot_on_stop(self) -> None:
+    def _reject_unsatisfiable_snapshot_on_stop(
+        self, scope: ResourceScope = ResourceScope.TENANT_ORG
+    ) -> None:
         """Raise if a ``snapshot_on_stop=True`` request cannot be honored.
 
         Must be called while holding ``_stop_lock``. ``stop()`` coalesces
@@ -7342,6 +7372,14 @@ class Sandbox:
         was never started has no mount to archive, so it is left to the normal
         no-op path rather than raising here.
         """
+        if (
+            (self._stop_task is not None or self._file_system_snapshot_id is not None)
+            and self._stop_snapshot_scope is not None
+            and self._stop_snapshot_scope != scope
+        ):
+            raise SnapshotOnStopConflictError(
+                "Cannot snapshot on stop: a stop with a different snapshot scope already started."
+            )
         # Already terminal: a snapshot captured by a prior snapshot-on-stop
         # makes this idempotently satisfiable; otherwise the sandbox is gone
         # with no archive.
@@ -7356,7 +7394,7 @@ class Sandbox:
         # A stop this caller would join is already in flight. Joining is safe
         # only when that stop is itself capturing a snapshot.
         if self._stop_task is not None and not self._stop_task.done():
-            if self._stop_snapshot_requested:
+            if self._stop_snapshot_scope is not None:
                 return
             raise SnapshotOnStopConflictError(
                 "Cannot snapshot on stop: a plain stop is already in progress for this sandbox."
@@ -7373,6 +7411,7 @@ class Sandbox:
         self,
         *,
         snapshot_on_stop: bool = False,
+        snapshot_scope: ResourceScope | None = None,
         graceful_shutdown_seconds: float = DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
         missing_ok: bool = False,
         wait_for_ready: bool = True,
@@ -7388,8 +7427,15 @@ class Sandbox:
             # here and raise rather than silently coalescing into a no-snapshot
             # stop, which would destroy the sandbox with no archive and still
             # return success. Plain stops keep coalescing in every case.
+            effective_scope = None
             if snapshot_on_stop:
-                self._reject_unsatisfiable_snapshot_on_stop()
+                # Omitted and unspecified scope have the same identity as tenant_org.
+                effective_scope = (
+                    ResourceScope.TENANT_ORG
+                    if snapshot_scope is None or snapshot_scope == ResourceScope.UNSPECIFIED
+                    else snapshot_scope
+                )
+                self._reject_unsatisfiable_snapshot_on_stop(effective_scope)
             if self._is_done:
                 logger.debug("stop() called on already-stopped sandbox %s", self._sandbox_id)
                 return
@@ -7398,10 +7444,11 @@ class Sandbox:
                 self._state = _NotStarted(cancelled=True)
                 return
             if self._stop_task is None:
-                self._stop_snapshot_requested = snapshot_on_stop
+                self._stop_snapshot_scope = effective_scope
                 self._stop_task = asyncio.create_task(
                     self._do_stop(
                         snapshot_on_stop=snapshot_on_stop,
+                        snapshot_scope=snapshot_scope,
                         graceful_shutdown_seconds=graceful_shutdown_seconds,
                         missing_ok=missing_ok,
                         wait_for_ready=wait_for_ready,
@@ -7441,6 +7488,7 @@ class Sandbox:
         self,
         *,
         snapshot_on_stop: bool = False,
+        snapshot_scope: ResourceScope | str | None = None,
         graceful_shutdown_seconds: float = DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
         missing_ok: bool = False,
         wait_for_ready: bool = True,
@@ -7472,6 +7520,11 @@ class Sandbox:
                 been started with a ``file_system_snapshot`` mount and the org to
                 be enabled for FSS. Raises ``SnapshotOnStopConflictError`` if a
                 stop is already in progress that will not capture a snapshot.
+            snapshot_scope: Visibility for all snapshots taken on stop. Requires
+                ``snapshot_on_stop=True``. Defaults to ``tenant_org``, even after
+                restoring a private snapshot. Only the sandbox owner can request
+                ``user``. Joining a stop with a different scope raises
+                ``SnapshotOnStopConflictError``.
             graceful_shutdown_seconds: Time to wait for graceful shutdown. With
                 ``snapshot_on_stop=True`` this is the post-archive pod-delete
                 grace, applied *after* the snapshot completes, so the client
@@ -7513,9 +7566,13 @@ class Sandbox:
             sb.wait_until_complete().result()  # Polls through TERMINATING
             ```
         """
+        if snapshot_scope is not None and not snapshot_on_stop:
+            raise ValueError("snapshot_scope requires snapshot_on_stop=True")
+        scope = ResourceScope(snapshot_scope) if snapshot_scope is not None else None
         future = self._loop_manager.run_async(
             self._stop_async(
                 snapshot_on_stop=snapshot_on_stop,
+                snapshot_scope=scope,
                 graceful_shutdown_seconds=graceful_shutdown_seconds,
                 missing_ok=missing_ok,
                 wait_for_ready=wait_for_ready,
@@ -7529,9 +7586,11 @@ class Sandbox:
         *,
         wait_for_ready: bool,
         request_id: str | None,
+        scope: ResourceScope | str | None = None,
         retry_budget_seconds: float | None = None,
     ) -> FileSystemSnapshot:
         """Internal async: create a mid-life snapshot and return its record."""
+        proto_scope = _scope_to_proto(scope)
         await self._ensure_started_async()
         # Snapshotting requires a running sandbox (the backend archives the live
         # mount), so wait for RUNNING like exec/read_file/write_file do; calling
@@ -7573,6 +7632,7 @@ class Sandbox:
                 auth_metadata=self._auth_metadata,
                 timeout=create_timeout,
                 scratch_volume_name=names[0] if names else None,
+                scope=proto_scope,
             ),
             budget_seconds=(
                 DEFAULT_FSS_RETRY_BUDGET_SECONDS
@@ -7595,6 +7655,7 @@ class Sandbox:
         *,
         wait_for_ready: bool = True,
         request_id: str | None = None,
+        scope: ResourceScope | str | None = None,
         retry_budget_seconds: float | None = None,
     ) -> OperationRef[str]:
         """Capture a file-system snapshot (FSS) of the configured mount.
@@ -7612,6 +7673,9 @@ class Sandbox:
         and returns the full ``FileSystemSnapshot`` record instead of the ID.
 
         Args:
+            scope: Defaults to ``tenant_org``, even after restoring a private
+                snapshot. Only the sandbox owner can request ``user`` to restrict
+                restore to their identity. Reuse the same scope on retries.
             wait_for_ready: Block until the snapshot reaches READY (or FAILED)
                 before returning. When False, returns once the snapshot is
                 created (likely still CREATING).
@@ -7644,6 +7708,7 @@ class Sandbox:
 
         async def _snapshot_id() -> str:
             snap = await self._snapshot_async(
+                scope=scope,
                 wait_for_ready=wait_for_ready,
                 request_id=request_id,
                 retry_budget_seconds=retry_budget_seconds,
@@ -7657,6 +7722,7 @@ class Sandbox:
         *,
         wait_for_ready: bool = True,
         request_id: str | None = None,
+        scope: ResourceScope | str | None = None,
         retry_budget_seconds: float | None = None,
     ) -> OperationRef[FileSystemSnapshot]:
         """Capture a file-system snapshot (FSS) and return its record.
@@ -7672,6 +7738,9 @@ class Sandbox:
         and the organization to be enabled for FSS.
 
         Args:
+            scope: Defaults to ``tenant_org``, even after restoring a private
+                snapshot. Only the sandbox owner can request ``user`` to restrict
+                restore to their identity. Reuse the same scope on retries.
             wait_for_ready: Block until the snapshot reaches READY (or FAILED)
                 before returning. When True, returns the READY record. When
                 False, returns the record from the create call (likely still
@@ -7705,6 +7774,7 @@ class Sandbox:
         _validate_snapshot_retry_budget(retry_budget_seconds)
         future = self._loop_manager.run_async(
             self._snapshot_async(
+                scope=scope,
                 wait_for_ready=wait_for_ready,
                 request_id=request_id,
                 retry_budget_seconds=retry_budget_seconds,

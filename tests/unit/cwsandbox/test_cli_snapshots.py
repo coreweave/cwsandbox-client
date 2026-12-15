@@ -12,7 +12,12 @@ from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
 
-from cwsandbox import FileSystemSnapshot, FileSystemSnapshotStatus, FileSystemSnapshotTrigger
+from cwsandbox import (
+    FileSystemSnapshot,
+    FileSystemSnapshotStatus,
+    FileSystemSnapshotTrigger,
+    ResourceScope,
+)
 from cwsandbox.cli import cli
 from cwsandbox.exceptions import CWSandboxError, SnapshotNotFoundError
 from tests.unit.cwsandbox.conftest import make_operation_ref
@@ -25,6 +30,8 @@ def _snapshot(snapshot_id: str = "fss-1") -> FileSystemSnapshot:
         size_bytes=42,
         source_sandbox_id="sb-1",
         trigger=FileSystemSnapshotTrigger.MANUAL,
+        scope=ResourceScope.USER,
+        create_user_id="u-1",
         request_id="create-1",
         object_bucket="bucket-1",
         source_volume_name="workspace",
@@ -63,6 +70,7 @@ class TestSnapshotsCommand:
         mock_sandbox_cls.from_id.assert_called_once_with("sb-1", timeout_seconds=None)
         mock_sandbox.snapshot.assert_called_once_with(
             wait_for_ready=True,
+            scope=None,
             request_id=None,
         )
 
@@ -82,6 +90,8 @@ class TestSnapshotsCommand:
                     "create",
                     "sb-1",
                     "--no-wait",
+                    "--scope",
+                    "user",
                     "--request-id",
                     "create-1",
                     "--timeout",
@@ -96,6 +106,7 @@ class TestSnapshotsCommand:
         mock_sandbox_cls.from_id.assert_called_once_with("sb-1", timeout_seconds=7.0)
         mock_sandbox.snapshot.assert_called_once_with(
             wait_for_ready=False,
+            scope="user",
             request_id="create-1",
         )
 
@@ -128,6 +139,8 @@ class TestSnapshotsCommand:
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["file_system_snapshot_id"] == "fss-4"
+        assert data["scope"] == "user"
+        assert data["create_user_id"] == "u-1"
         assert data["status"] == "ready"
         assert data["source_sandbox_id"] == "sb-1"
         assert data["trigger"] == "manual"
@@ -148,6 +161,8 @@ class TestSnapshotsCommand:
                     "list",
                     "--source-sandbox-id",
                     "sb-1",
+                    "--scope",
+                    "tenant_org",
                     "--status",
                     "ready",
                     "--timeout",
@@ -160,6 +175,7 @@ class TestSnapshotsCommand:
         mock_sandbox_cls.list_snapshots.assert_called_once_with(
             source_sandbox_id="sb-1",
             status="ready",
+            scope="tenant_org",
             timeout_seconds=5.0,
         )
 

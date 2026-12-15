@@ -83,10 +83,13 @@ class VolumeServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def DeleteVolume(self, request, context):
-        """DeleteVolume removes a Volume. Managed storage and its data are deleted
-        after attachments are released and their access grants expire. Registered
-        PVCs retain their underlying storage and data. A Volume in use cannot be
-        deleted. PVC deregistration may complete asynchronously.
+        """DeleteVolume requests deletion of a Volume. Deletion is rejected while
+        attached to any nonterminal sandbox, including one that is terminating.
+        Otherwise, managed volumes enter DELETING, blocking new attachments and
+        credential refresh. Data is removed asynchronously once existing mounts
+        are released; callers do not need to retry while cleanup is pending.
+        Registered PVCs retain their underlying storage and data; deregistration
+        is rejected while in use and may otherwise complete asynchronously.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

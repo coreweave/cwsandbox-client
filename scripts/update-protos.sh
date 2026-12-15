@@ -49,6 +49,8 @@ PROTO_FILES=(
     volume_pb2.py
     volume_pb2.pyi
     volume_pb2_grpc.py
+    resource_scope_pb2.py
+    resource_scope_pb2.pyi
     runtime_class_pb2.py
     runtime_class_pb2.pyi
     runtime_class_pb2_grpc.py
@@ -133,8 +135,10 @@ generate_from_backend() {
     local out="$TMPDIR_CREATED/out"
     mkdir -p "$out"
 
-    # aviato buf module root is proto/ (see buf.yaml modules.path).
-    local proto_mod="$backend/proto"
+    local proto_mod="$backend/proto/legacy/sandbox/public"
+    if [[ ! -d "$proto_mod" ]]; then
+        proto_mod="$backend/proto"
+    fi
     [[ -d "$proto_mod/coreweave/sandbox/v1" ]] || die "Expected $proto_mod/coreweave/sandbox/v1"
 
     local tmp_template="$TMPDIR_CREATED/buf.gen.python.yaml"

@@ -13,8 +13,9 @@ from typing import Any
 
 import click
 
-from cwsandbox import FileSystemSnapshot, FileSystemSnapshotStatus, Sandbox
+from cwsandbox import FileSystemSnapshot, FileSystemSnapshotStatus, ResourceScope, Sandbox
 
+_SCOPE_CHOICES = [ResourceScope.TENANT_ORG.value, ResourceScope.USER.value]
 _STATUS_CHOICES = [
     s.value for s in FileSystemSnapshotStatus if s != FileSystemSnapshotStatus.UNSPECIFIED
 ]
@@ -56,6 +57,8 @@ def _snapshot_to_dict(snapshot: FileSystemSnapshot) -> dict[str, Any]:
         "size_bytes": snapshot.size_bytes,
         "source_sandbox_id": snapshot.source_sandbox_id,
         "trigger": _enum_value(snapshot.trigger),
+        "scope": snapshot.scope.value,
+        "create_user_id": snapshot.create_user_id,
         "request_id": snapshot.request_id,
         "object_bucket": snapshot.object_bucket,
         "source_volume_name": snapshot.source_volume_name,
@@ -68,9 +71,11 @@ def _snapshot_to_dict(snapshot: FileSystemSnapshot) -> dict[str, Any]:
 def _echo_snapshots_table(snapshot_rows: list[FileSystemSnapshot]) -> None:
     click.echo(
         f"{'SNAPSHOT ID':<40} {'STATUS':<10} {'SOURCE SANDBOX':<40} "
-        f"{'TRIGGER':<10} {'SIZE':>12} {'CREATED AT'}"
+        f"{'TRIGGER':<10} {'SCOPE':<11} {'SIZE':>12} {'CREATED AT':<24} CREATOR"
     )
-    click.echo(f"{'-' * 40} {'-' * 10} {'-' * 40} {'-' * 10} {'-' * 12} {'-' * 24}")
+    click.echo(
+        f"{'-' * 40} {'-' * 10} {'-' * 40} {'-' * 10} {'-' * 11} {'-' * 12} {'-' * 24} {'-' * 12}"
+    )
 
     for snapshot in snapshot_rows:
         snapshot_id = snapshot.file_system_snapshot_id or "-"
@@ -80,12 +85,18 @@ def _echo_snapshots_table(snapshot_rows: list[FileSystemSnapshot]) -> None:
         created = _table_time(snapshot.created_at)
         click.echo(
             f"{snapshot_id:<40} {status:<10} {source:<40} "
-            f"{trigger:<10} {snapshot.size_bytes:>12} {created}"
+            f"{trigger:<10} {snapshot.scope.value:<11} {snapshot.size_bytes:>12} "
+            f"{created:<24} {snapshot.create_user_id or '-'}"
         )
 
 
 @snapshots.command("create")
 @click.argument("sandbox_id")
+@click.option(
+    "--scope",
+    type=click.Choice(_SCOPE_CHOICES, case_sensitive=False),
+    help="Snapshot visibility. Defaults to tenant_org, including after restore.",
+)
 @click.option(
     "--wait/--no-wait",
     "wait_for_ready",
@@ -115,6 +126,7 @@ def _echo_snapshots_table(snapshot_rows: list[FileSystemSnapshot]) -> None:
 )
 def create_snapshot(
     sandbox_id: str,
+    scope: str | None,
     wait_for_ready: bool,
     request_id: str | None,
     timeout_seconds: float | None,
@@ -132,6 +144,7 @@ def create_snapshot(
     """
     sandbox = Sandbox.from_id(sandbox_id, timeout_seconds=timeout_seconds).result()
     snapshot_id = sandbox.snapshot(
+        scope=scope,
         wait_for_ready=wait_for_ready,
         request_id=request_id,
     ).result()
@@ -188,6 +201,11 @@ def get_snapshot(
 
 @snapshots.command("list")
 @click.option(
+    "--scope",
+    type=click.Choice(_SCOPE_CHOICES, case_sensitive=False),
+    help="Filter by visibility. Defaults to all visible snapshots.",
+)
+@click.option(
     "--source-sandbox-id",
     default=None,
     help="Only show snapshots captured from this sandbox.",
@@ -217,6 +235,7 @@ def get_snapshot(
 )
 def list_snapshots(
     source_sandbox_id: str | None,
+    scope: str | None,
     status: str | None,
     timeout_seconds: float | None,
     output_format: str,
@@ -230,6 +249,7 @@ def list_snapshots(
         cwsandbox snapshots list --source-sandbox-id <sandbox-id> --status ready
     """
     snapshot_rows = Sandbox.list_snapshots(
+        scope=scope,
         source_sandbox_id=source_sandbox_id,
         status=status,
         timeout_seconds=timeout_seconds,

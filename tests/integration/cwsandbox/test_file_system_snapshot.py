@@ -28,6 +28,7 @@ from cwsandbox import (
     FileSystemSnapshotOptions,
     FileSystemSnapshotStatus,
     FileSystemSnapshotTrigger,
+    ResourceScope,
     Sandbox,
     SandboxDefaults,
 )
@@ -133,6 +134,7 @@ def test_create_snapshot_returns_record(fss_defaults: SandboxDefaults) -> None:
                 assert ready.status == FileSystemSnapshotStatus.READY
                 assert ready.source_sandbox_id == source.sandbox_id
                 assert ready.trigger == FileSystemSnapshotTrigger.MANUAL
+                assert ready.scope == ResourceScope.TENANT_ORG
 
                 pending = source.create_snapshot(wait_for_ready=False).result()
                 created_snapshot_ids.append(pending.file_system_snapshot_id)
@@ -164,12 +166,14 @@ def test_snapshot_on_stop(fss_defaults: SandboxDefaults) -> None:
         )
         try:
             sandbox.exec(["sh", "-c", f"echo bye > {MOUNT_PATH}/farewell.txt"]).result()
-            sandbox.stop(snapshot_on_stop=True).result()
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER).result()
             created_snapshot_id = sandbox.file_system_snapshot_id
             assert created_snapshot_id, "expected a snapshot ID after snapshot-on-stop"
 
             fetched = Sandbox.get_snapshot(created_snapshot_id).result()
             assert fetched.file_system_snapshot_id == created_snapshot_id
+            assert fetched.scope == ResourceScope.USER
+            assert fetched.create_user_id
             assert fetched.status == FileSystemSnapshotStatus.READY
         finally:
             sandbox.stop(missing_ok=True).result()
@@ -187,16 +191,24 @@ def test_list_get_delete_snapshot(fss_defaults: SandboxDefaults) -> None:
             file_system_snapshot=_fss_options(),
         ) as source:
             source.exec(["sh", "-c", f"echo x > {MOUNT_PATH}/x.txt"]).result()
-            snapshot_id = source.snapshot().result()
+            snapshot_id = source.snapshot(scope="user").result()
 
         try:
-            # list_snapshots (filtered by source sandbox on the server) finds it.
-            listed = Sandbox.list_snapshots(source_sandbox_id=source.sandbox_id).result()
-            assert any(s.file_system_snapshot_id == snapshot_id for s in listed)
+            listed = Sandbox.list_snapshots(
+                source_sandbox_id=source.sandbox_id, scope=ResourceScope.USER
+            ).result()
+            assert [s.file_system_snapshot_id for s in listed] == [snapshot_id]
+            assert listed[0].scope == ResourceScope.USER
+            shared = Sandbox.list_snapshots(
+                source_sandbox_id=source.sandbox_id, scope=ResourceScope.TENANT_ORG
+            ).result()
+            assert not shared
 
             # get_snapshot returns the same record.
             fetched = Sandbox.get_snapshot(snapshot_id).result()
             assert fetched.file_system_snapshot_id == snapshot_id
+            assert fetched.scope == ResourceScope.USER
+            assert fetched.create_user_id == listed[0].create_user_id
         finally:
             Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
 
