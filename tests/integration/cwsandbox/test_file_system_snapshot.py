@@ -263,6 +263,36 @@ def test_list_snapshots_filters_by_source(fss_defaults: SandboxDefaults) -> None
                 Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
 
 
+def _clean_up_failed_replay(
+    source_id: str, captured: FileSystemSnapshot | None, failure: BaseException
+) -> None:
+    # Keep the original capture even if the list operation under test fails.
+    owned: dict[str, FileSystemSnapshot] = {}
+    if captured is not None and captured.source_sandbox_id == source_id:
+        owned[captured.file_system_snapshot_id] = captured
+
+    # A capture can outlive the request, even when no ID reached the caller.
+    try:
+        for snapshot in Sandbox.list_snapshots(source_sandbox_id=source_id).result():
+            if snapshot.source_sandbox_id == source_id:
+                owned[snapshot.file_system_snapshot_id] = snapshot
+    except Exception as error:
+        failure.add_note(f"Could not list snapshots for {source_id} ({type(error).__name__})")
+
+    for snapshot_id, snapshot in owned.items():
+        try:
+            if snapshot.status == FileSystemSnapshotStatus.CREATING:
+                settled = _wait_until_settled(snapshot_id)
+                if settled.status == FileSystemSnapshotStatus.CREATING:
+                    failure.add_note(f"Snapshot {snapshot_id} is still being created")
+                    continue
+            Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
+        except SnapshotNotFoundError:
+            continue
+        except Exception as error:
+            failure.add_note(f"Could not clean up snapshot {snapshot_id} ({type(error).__name__})")
+
+
 def test_manual_snapshot_request_replay(fss_defaults: SandboxDefaults) -> None:
     """Both capture helpers honor the same idempotency key."""
     request_id = str(uuid4())
@@ -272,13 +302,15 @@ def test_manual_snapshot_request_replay(fss_defaults: SandboxDefaults) -> None:
     ):
         source.wait()
         assert source.sandbox_id
-        captured: set[str] = set()
+        captured: FileSystemSnapshot | None = None
         try:
-            ready = source.create_snapshot(request_id=request_id, retry_budget_seconds=15).result()
-            captured.add(ready.file_system_snapshot_id)
+            # Keep the ID before the replay waits for readiness and can raise.
+            captured = source.create_snapshot(
+                request_id=request_id, wait_for_ready=False, retry_budget_seconds=15
+            ).result()
+            assert captured.source_sandbox_id == source.sandbox_id
             replay_id = source.snapshot(request_id=request_id, retry_budget_seconds=15).result()
-            captured.add(replay_id)
-            assert replay_id == ready.file_system_snapshot_id
+            assert replay_id == captured.file_system_snapshot_id
             listed = Sandbox.list_snapshots(
                 source_sandbox_id=source.sandbox_id, status=FileSystemSnapshotStatus.READY
             ).result()
@@ -296,7 +328,6 @@ def test_manual_snapshot_request_replay(fss_defaults: SandboxDefaults) -> None:
                     "json",
                 )
             )
-            captured.add(created["file_system_snapshot_id"])
             assert created["file_system_snapshot_id"] == replay_id
             fetched = json.loads(cli("snapshots", "get", replay_id, "-o", "json"))
             assert fetched["source_sandbox_id"] == source.sandbox_id
@@ -314,9 +345,12 @@ def test_manual_snapshot_request_replay(fss_defaults: SandboxDefaults) -> None:
             )
             assert [row["file_system_snapshot_id"] for row in rows] == [replay_id]
             cli("snapshots", "delete", replay_id)
-        finally:
-            for snapshot_id in captured:
-                Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
+            with pytest.raises(SnapshotNotFoundError):
+                Sandbox.get_snapshot(replay_id).result()
+            assert not Sandbox.list_snapshots(source_sandbox_id=source.sandbox_id).result()
+        except BaseException as failure:
+            _clean_up_failed_replay(source.sandbox_id, captured, failure)
+            raise
 
 
 def test_snapshot_bucket_configuration() -> None:

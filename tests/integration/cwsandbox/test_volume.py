@@ -5,7 +5,9 @@
 """Volume management and attachment through the public SDK."""
 
 import os
+import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -21,6 +23,7 @@ from cwsandbox import (
     VolumeInUseError,
     VolumeLocality,
     VolumeNotFoundError,
+    VolumeSource,
     VolumeState,
     VolumeTypeNotSupportedError,
 )
@@ -28,6 +31,22 @@ from cwsandbox import (
 
 def _volume_id() -> str:
     return f"sdk-e2e-{uuid4().hex[:16]}"
+
+
+def _delete_test_volume(volume_id: str, defaults: SandboxDefaults) -> None:
+    # A failed stop can leave the mount attached until the sandbox expires.
+    # Keep the generated ID independent of any handle mutated by an RPC.
+    volume = Volume(volume_id=volume_id)
+    deadline = time.monotonic() + (defaults.max_lifetime_seconds or 0) + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            volume.delete(allow_missing=True, timeout_seconds=remaining).result(timeout=remaining)
+            return
+        except VolumeInUseError:
+            if time.monotonic() + 2 >= deadline:
+                raise
+            time.sleep(2)
+    raise TimeoutError(f"Timed out deleting test volume {volume_id}")
 
 
 def test_volume_lookup_and_filter() -> None:
@@ -39,36 +58,68 @@ def test_volume_lookup_and_filter() -> None:
     assert all(volume.state == VolumeState.READY for volume in ready)
 
 
-@pytest.fixture
-def managed_volume() -> Iterator[Volume]:
+def _skip_if_managed_unavailable(exc: CWSandboxError) -> None:
+    # Only explicit capability denials on initial registration are optional.
+    message = str(exc)
+    if exc.reason == "CWSANDBOX_PERMISSION_DENIED" and (
+        "volume registration requires the sandbox_admin action" in message
+        or "bucket volumes are not enabled for this organization" in message
+    ):
+        pytest.skip("managed volume registration is unavailable to this identity")
+    if isinstance(exc, VolumeTypeNotSupportedError) and "volumes are not enabled" in message:
+        pytest.skip("volumes disabled for this organization")
+    if (
+        exc.reason == "CWSANDBOX_PRECONDITION_FAILED"
+        and "managed storage is not configured" in message
+    ):
+        pytest.skip("managed storage is not configured")
+
+
+@contextmanager
+def _registered_volume(
+    source: VolumeSource, defaults: SandboxDefaults, *, read_only: bool = False
+) -> Iterator[Volume]:
     volume_id = _volume_id()
+    request_id = str(uuid4())
+    description = f"SDK integration test {request_id}"
     try:
         volume = Volume.create(
             volume_id,
-            source=ManagedVolumeSource(),
-            description="SDK integration test",
-            request_id=str(uuid4()),
+            source=source,
+            read_only=read_only,
+            description=description,
+            request_id=request_id,
         ).result()
     except CWSandboxError as exc:
-        # Only explicit capability denials on initial registration are optional.
-        if exc.reason == "CWSANDBOX_PERMISSION_DENIED" and (
-            "volume registration requires the sandbox_admin action" in str(exc)
-            or "bucket volumes are not enabled for this organization" in str(exc)
-        ):
-            pytest.skip("managed volume registration is unavailable to this identity")
-        if isinstance(exc, VolumeTypeNotSupportedError) and "volumes are not enabled" in str(exc):
-            pytest.skip("volumes disabled for this organization")
-        if (
-            exc.reason == "CWSANDBOX_PRECONDITION_FAILED"
-            and "managed storage is not configured" in str(exc)
-        ):
-            pytest.skip("managed storage is not configured")
+        if isinstance(source, ManagedVolumeSource):
+            _skip_if_managed_unavailable(exc)
+        if exc.reason in {"CWSANDBOX_PERMISSION_DENIED", "CWSANDBOX_RESOURCE_EXISTS"}:
+            raise
+        # Registration can commit before provisioning or the response fails.
+        # A matching ID alone does not establish ownership after an error.
+        try:
+            registered = Volume.get(volume_id).result()
+            if registered.volume_id == volume_id and registered.description == description:
+                _delete_test_volume(volume_id, defaults)
+        except VolumeNotFoundError:
+            pass
+        except Exception as error:
+            exc.add_note(f"Could not clean up volume {volume_id} ({type(error).__name__})")
         raise
     try:
         assert volume.volume_id == volume_id
-        yield volume.wait_until_ready(timeout=60).result()
+        volume.wait_until_ready(timeout=60).result()
+        assert volume.volume_id == volume_id
+        assert volume.description == description
+        yield volume
     finally:
-        volume.delete(allow_missing=True).result()
+        _delete_test_volume(volume_id, defaults)
+
+
+@pytest.fixture
+def managed_volume(sandbox_defaults: SandboxDefaults) -> Iterator[Volume]:
+    with _registered_volume(ManagedVolumeSource(), sandbox_defaults) as volume:
+        yield volume
 
 
 def test_managed_volume_lifecycle(managed_volume: Volume) -> None:
@@ -77,16 +128,18 @@ def test_managed_volume_lifecycle(managed_volume: Volume) -> None:
     assert volume.state == VolumeState.READY
     assert volume.locality == VolumeLocality.GLOBAL
     assert volume.managed is not None and volume.pvc is None
-    assert volume.description == "SDK integration test"
     assert volume.attached_sandbox_count == 0
 
     updated = volume.update(description="updated").result()
+    assert updated.volume_id == volume_id
     assert updated.description == "updated"
-    assert Volume.get(volume.volume_id).result().description == "updated"
+    assert Volume.get(volume_id).result().description == "updated"
     volume.validate().result()
+    assert volume.volume_id == volume_id
     volume.wait_until_ready(timeout=60).result()
+    assert volume.volume_id == volume_id
     ready = Volume.list(states=[VolumeState.READY]).result()
-    assert [v.description for v in ready if v.volume_id == volume.volume_id] == ["updated"]
+    assert [v.description for v in ready if v.volume_id == volume_id] == ["updated"]
     volume.delete().result()
     # A successful retry can return the original handle after deletion finished.
     try:
@@ -145,17 +198,16 @@ def test_register_read_only_pvc(
     if configured_runner_ids and runner not in configured_runner_ids:
         pytest.skip("test PVC runner is outside the configured runner list")
     source = PvcVolumeSource(runner_id=runner, namespace=namespace, claim_name=claim)
-    volume = Volume.create(_volume_id(), source=source, read_only=True).result()
-    try:
-        volume.wait_until_ready(timeout=60).result()
+    with _registered_volume(source, sandbox_defaults, read_only=True) as volume:
+        volume_id = volume.volume_id
         assert volume.locality == VolumeLocality.CLUSTER_LOCAL
         assert volume.pvc is not None and volume.pvc.claim_name == claim
         assert volume.read_only
         registered = Volume.list(runner_ids=[runner]).result()
-        assert volume.volume_id in {v.volume_id for v in registered}
+        assert volume_id in {v.volume_id for v in registered}
         mount = RegisteredVolumeOptions(
             name="pvc",
-            volume_id=volume.volume_id,
+            volume_id=volume_id,
             mount_path="/data",
             read_only=True,
         )
@@ -164,5 +216,3 @@ def test_register_read_only_pvc(
             assert sandbox.exec(["mountpoint", "-q", "/data"]).result().returncode == 0
             check = "import os; print(bool(os.statvfs('/data').f_flag & os.ST_RDONLY))"
             assert sandbox.exec(["python", "-c", check]).result().stdout.strip() == "True"
-    finally:
-        volume.delete(allow_missing=True).result()
