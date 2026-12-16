@@ -100,7 +100,10 @@ def create_channel(
         # pings without data, but never ping an idle pooled connection.
         options += (
             ("grpc.keepalive_time_ms", 60_000),
+            # grpcio 1.78 tracks the HTTP/2 ping timeout separately.
+            # Setting only keepalive_timeout_ms leaves it at 60 seconds.
             ("grpc.keepalive_timeout_ms", 20_000),
+            ("grpc.http2.ping_timeout_ms", 20_000),
             ("grpc.keepalive_permit_without_calls", 0),
             ("grpc.http2.max_pings_without_data", 0),
         )

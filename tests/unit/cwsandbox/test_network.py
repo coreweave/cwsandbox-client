@@ -542,6 +542,7 @@ def test_keepalive_only_on_streaming_channels_with_active_calls() -> None:
         options = dict(channel.call_args.kwargs["options"])
     assert options["grpc.keepalive_time_ms"] == 60_000
     assert options["grpc.keepalive_timeout_ms"] == 20_000
+    assert options["grpc.http2.ping_timeout_ms"] == 20_000
     assert options["grpc.keepalive_permit_without_calls"] == 0
     assert options["grpc.http2.max_pings_without_data"] == 0
     assert "grpc.keepalive_time_ms" not in dict(_default_channel_options())
