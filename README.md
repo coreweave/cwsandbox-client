@@ -62,6 +62,29 @@ WANDB_ENTITY=my-team cwsandbox --auth wandb ls
 The CLI operates on sandboxes created with the Python SDK or another client. Run
 `cwsandbox --help` or `cwsandbox <command> --help` for all commands and options.
 
+## Private file-system snapshots
+
+Snapshots are shared with the tenant organization by default. The sandbox owner can restrict restore to their identity by choosing `user` each time they take a snapshot. New snapshots of a restored sandbox use the organization default unless you specify `user` again.
+
+```python
+from cwsandbox import FileSystemSnapshotOptions, ResourceScope, Sandbox
+
+with Sandbox.run(file_system_snapshot=FileSystemSnapshotOptions(mount_path="/workspace")) as sb:
+    snapshot = sb.create_snapshot(scope=ResourceScope.USER).result()
+    print(snapshot.scope, snapshot.create_user_id)
+    private = Sandbox.list_snapshots(scope="user", source_sandbox_id=sb.sandbox_id).result()
+```
+
+`sb.snapshot(scope="user")` returns just the ID. Use `sb.stop(snapshot_on_stop=True, snapshot_scope="user")` to apply the same visibility to all scratch volumes at shutdown. Reuse the same scope when retrying a request ID. Omitting the list filter returns all snapshots visible to you.
+
+```bash
+cwsandbox snapshots create "$SANDBOX_ID" --scope user
+cwsandbox snapshots list --scope user
+cwsandbox stop "$SANDBOX_ID" --snapshot-on-stop --snapshot-scope user
+```
+
+Organization administrators can inspect and delete user snapshots for quota management. Anyone using the same credentials shares the same identity. If you provide your own storage bucket, apply the required bucket policy to protect the archives.
+
 ## Sandbox data connections
 
 Exec, log, and file operations prefer a sandbox-scoped direct mTLS connection.

@@ -48,6 +48,7 @@ class TestStopCommand:
         mock_sandbox_cls.from_id.assert_called_once_with("abc-123")
         mock_sandbox.stop.assert_called_once_with(
             snapshot_on_stop=False,
+            snapshot_scope=None,
             graceful_shutdown_seconds=DEFAULT_GRACEFUL_SHUTDOWN_SECONDS,
             missing_ok=False,
             wait_for_ready=True,
@@ -68,6 +69,8 @@ class TestStopCommand:
                     "abc-123",
                     "--missing-ok",
                     "--snapshot-on-stop",
+                    "--snapshot-scope",
+                    "user",
                     "--no-wait-for-snapshot",
                     "--request-id",
                     "idem-1",
@@ -81,6 +84,7 @@ class TestStopCommand:
         assert result.output == ""
         mock_sandbox.stop.assert_called_once_with(
             snapshot_on_stop=True,
+            snapshot_scope="user",
             graceful_shutdown_seconds=30.0,
             missing_ok=True,
             wait_for_ready=False,
@@ -135,6 +139,11 @@ class TestStopCommand:
 
         assert result.exit_code == 2
         assert "--no-wait-for-snapshot requires --snapshot-on-stop" in result.output
+
+    def test_snapshot_scope_requires_snapshot_on_stop(self) -> None:
+        result = CliRunner().invoke(cli, ["stop", "abc-123", "--snapshot-scope", "user"])
+        assert result.exit_code == 2
+        assert "--snapshot-scope requires --snapshot-on-stop" in result.output
 
     def test_stop_request_id_requires_snapshot_on_stop(self) -> None:
         """--request-id is only valid with --snapshot-on-stop."""

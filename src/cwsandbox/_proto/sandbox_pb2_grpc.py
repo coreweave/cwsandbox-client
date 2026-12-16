@@ -77,6 +77,16 @@ class SandboxServiceStub(object):
                 request_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.StreamLogsRequest.SerializeToString,
                 response_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.LogEntry.FromString,
                 )
+        self.ListSandboxLogs = channel.unary_unary(
+                '/coreweave.sandbox.v1.SandboxService/ListSandboxLogs',
+                request_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsRequest.SerializeToString,
+                response_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsResponse.FromString,
+                )
+        self.DeleteSandboxLogs = channel.unary_unary(
+                '/coreweave.sandbox.v1.SandboxService/DeleteSandboxLogs',
+                request_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsRequest.SerializeToString,
+                response_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsResponse.FromString,
+                )
         self.WriteFile = channel.unary_unary(
                 '/coreweave.sandbox.v1.SandboxService/WriteFile',
                 request_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.WriteFileRequest.SerializeToString,
@@ -279,6 +289,105 @@ class SandboxServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ListSandboxLogs(self, request, context):
+        """ListSandboxLogs returns one page of a sandbox's stored stdout and stderr
+        lines, ordered by (timestamp, event_id). Stored logs stay readable while
+        the sandbox runs and after it ends, until retention_expires_at; unlike
+        StreamLogs, a terminal sandbox is served. The creating user, or a caller
+        with the sandbox_admin action in the sandbox's organization, can read
+        them. A caller who cannot see the sandbox gets the same error as
+        GetSandbox, whether or not logs exist.
+
+        Collection is best effort: lines can be missing, for example when a
+        sandbox ends within about a minute of writing them or when output
+        arrives faster than it can be collected. Lines longer than the
+        collection line limit are not stored whole. A line that is a JSON
+        object is stored as normalized JSON: duplicate keys keep their first
+        value, and whitespace, number formatting, and escapes are normalized.
+        Bodies are stored as written, without redaction, so do not write
+        secrets to stdout or stderr. Stored logs are not subject to legal hold.
+
+        Each line is stored for a fixed time after it was written, and reads end
+        30 days after the sandbox ends. A sandbox that ran up to 16 days keeps
+        its full history for those 30 days; a longer sandbox keeps its full
+        history while it runs, and afterwards its oldest lines expire first.
+
+        Pagination is keyset and weakly consistent: a line that arrives late,
+        behind the page cursor, appears only in a new first-page request. A
+        sandbox whose images are still being built returns an empty page.
+
+        Errors:
+        - INVALID_ARGUMENT (CWSANDBOX_INVALID_REQUEST): a field is out of
+        range, the container names a platform sidecar, or page_token is
+        malformed, expired, or does not match the request.
+        - FAILED_PRECONDITION (CWSANDBOX_LOGS_NOT_ENABLED): the sandbox has no
+        stored logs to serve. Stored logs were not enabled for it when it was
+        created, or are not enabled for the organization.
+        - FAILED_PRECONDITION (CWSANDBOX_LOGS_DELETED): the sandbox's stored
+        logs were deleted.
+        - FAILED_PRECONDITION (CWSANDBOX_LOG_RETENTION_EXPIRED): the stored
+        logs are past their retention deadline.
+        - FAILED_PRECONDITION (CWSANDBOX_LOG_QUERY_TOO_EXPENSIVE): the query
+        exceeds a cost limit and fails the same way on retry. Narrow the time
+        range, or remove text_contains.
+        - RESOURCE_EXHAUSTED (CWSANDBOX_LOG_QUERY_LIMIT_EXCEEDED) with
+        RetryInfo: too many stored-log calls are in flight, or the query met
+        transient pressure. Retry after the delay.
+        - UNAVAILABLE (CWSANDBOX_LOG_BACKEND_UNAVAILABLE) with RetryInfo: the
+        stored-log backend is unavailable. Retry after the delay.
+        - UNAVAILABLE (CWSANDBOX_FEATURE_FLAG_UNAVAILABLE): whether stored logs
+        are enabled could not be determined. Retry later.
+        - UNAVAILABLE (CWSANDBOX_BACKEND_UNAVAILABLE) with RetryInfo: the
+        sandbox's stored-log state could not be read. Retry after the delay.
+        - UNIMPLEMENTED (CWSANDBOX_NOT_IMPLEMENTED): the deployment does not
+        serve stored logs.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeleteSandboxLogs(self, request, context):
+        """DeleteSandboxLogs deletes a sandbox's stored logs: the stored stdout and
+        stderr history that ListSandboxLogs serves. Only an ended sandbox's logs
+        can be deleted. The creating user, or a caller with the sandbox_admin
+        action in the sandbox's organization, can delete them; a caller who
+        cannot see the sandbox gets the same error as GetSandbox.
+
+        From the moment the call returns, ListSandboxLogs refuses the sandbox
+        with CWSANDBOX_LOGS_DELETED; a page already being served may still
+        complete. The lines are then removed from log storage asynchronously;
+        the storage's object store and backups follow on the managed storage
+        service's own schedule. The delete covers the stored history this API
+        serves, not copies in node-local files or in CoreWeave's internal
+        operational logging. DeleteSandbox stops a sandbox and leaves its stored
+        logs readable; it does not delete them.
+
+        The call is idempotent: repeating it returns the first call's
+        deleted_at. It also succeeds for an ended sandbox whose logs were never
+        stored or have expired.
+
+        Errors:
+        - FAILED_PRECONDITION (CWSANDBOX_SANDBOX_NOT_TERMINAL): the sandbox has
+        not ended. Stop it, then retry.
+        - FAILED_PRECONDITION (CWSANDBOX_LOGS_NOT_ENABLED): stored logs are not
+        enabled for the organization.
+        - RESOURCE_EXHAUSTED (CWSANDBOX_LOG_QUERY_LIMIT_EXCEEDED) with
+        RetryInfo: the organization made more than 10 deletes in the current
+        second, or too many stored-log calls are in flight. Retry after the
+        delay.
+        - UNAVAILABLE (CWSANDBOX_LOG_BACKEND_UNAVAILABLE) with RetryInfo: the
+        stored-log backend is unavailable. Retry after the delay.
+        - UNAVAILABLE (CWSANDBOX_FEATURE_FLAG_UNAVAILABLE): whether stored logs
+        are enabled could not be determined. Retry later.
+        - UNAVAILABLE (CWSANDBOX_BACKEND_UNAVAILABLE) with RetryInfo: the
+        sandbox's stored-log state could not be read. Retry after the delay.
+        - UNIMPLEMENTED (CWSANDBOX_NOT_IMPLEMENTED): the deployment does not
+        serve stored logs.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def WriteFile(self, request, context):
         """WriteFile writes (creates or overwrites) a file in a container's filesystem.
         """
@@ -385,6 +494,16 @@ def add_SandboxServiceServicer_to_server(servicer, server):
                     servicer.StreamLogs,
                     request_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.StreamLogsRequest.FromString,
                     response_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.LogEntry.SerializeToString,
+            ),
+            'ListSandboxLogs': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListSandboxLogs,
+                    request_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsRequest.FromString,
+                    response_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsResponse.SerializeToString,
+            ),
+            'DeleteSandboxLogs': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeleteSandboxLogs,
+                    request_deserializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsRequest.FromString,
+                    response_serializer=coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsResponse.SerializeToString,
             ),
             'WriteFile': grpc.unary_unary_rpc_method_handler(
                     servicer.WriteFile,
@@ -627,6 +746,40 @@ class SandboxService(object):
         return grpc.experimental.unary_stream(request, target, '/coreweave.sandbox.v1.SandboxService/StreamLogs',
             coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.StreamLogsRequest.SerializeToString,
             coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.LogEntry.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def ListSandboxLogs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/coreweave.sandbox.v1.SandboxService/ListSandboxLogs',
+            coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsRequest.SerializeToString,
+            coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.ListSandboxLogsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def DeleteSandboxLogs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/coreweave.sandbox.v1.SandboxService/DeleteSandboxLogs',
+            coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsRequest.SerializeToString,
+            coreweave_dot_sandbox_dot_v1_dot_sandbox__pb2.DeleteSandboxLogsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

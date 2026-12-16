@@ -1451,6 +1451,22 @@ class FileSystemSnapshotStatus(StrEnum):
     DELETING = "deleting"
 
 
+class ResourceScope(StrEnum):
+    """Visibility of a resource within the tenant organization.
+
+    Attributes:
+        UNSPECIFIED: Use the operation default, or scope was not reported.
+        TENANT_ORG: Shared with the tenant organization.
+        USER: Private to the creator's identity. Organization administrators
+            can inspect and delete snapshots for quota management, but only
+            the creator can restore them.
+    """
+
+    UNSPECIFIED = "unspecified"
+    TENANT_ORG = "tenant_org"
+    USER = "user"
+
+
 class FileSystemSnapshotTrigger(StrEnum):
     """What triggered the creation of a file-system snapshot.
 
@@ -1525,7 +1541,7 @@ class FileSystemSnapshotOptions:
 
 @dataclass(frozen=True, kw_only=True)
 class FileSystemSnapshot:
-    """An immutable, org-scoped file-system snapshot record.
+    """An immutable file-system snapshot record.
 
     Returned by ``Sandbox.create_snapshot()``, ``Sandbox.get_snapshot()`` and
     ``Sandbox.list_snapshots()`` (``Sandbox.snapshot()`` returns just the
@@ -1543,6 +1559,8 @@ class FileSystemSnapshot:
         request_id: Client-supplied create request id, if any.
         object_bucket: The object-storage bucket the archive landed in.
         source_volume_name: Scratch volume name the snapshot was taken from.
+        scope: Visibility of the snapshot, or UNSPECIFIED when unavailable.
+        create_user_id: The creator's user ID, or an empty string when unavailable.
         created_at: When the snapshot record was created (UTC), or None.
         updated_at: When the snapshot record was last updated (UTC), or None.
         completed_at: When the snapshot reached a terminal status (UTC), or None.
@@ -1560,6 +1578,8 @@ class FileSystemSnapshot:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     completed_at: datetime | None = None
+    scope: ResourceScope = ResourceScope.UNSPECIFIED
+    create_user_id: str = ""
 
     def __repr__(self) -> str:
         parts = [

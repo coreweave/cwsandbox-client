@@ -488,7 +488,7 @@ class SandboxSnapshotError(SandboxError):
 
 
 class SnapshotNotFoundError(SandboxSnapshotError):
-    """Raised when a snapshot ID is unknown, deleted, or owned by another org.
+    """Raised when a snapshot ID is unknown, deleted, or hidden from the caller.
 
     Emitted for ``CWSANDBOX_FSS_NOT_FOUND``.
     """

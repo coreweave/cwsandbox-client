@@ -5810,7 +5810,6 @@ class TestSandboxAnnotations:
         )
 
         assert sandbox._annotations == {}
-        assert sandbox._file_system_snapshot_id is None
         assert sandbox.file_system_snapshot_id is None
 
     def test_from_sandbox_info_captures_scratch_volume_names(self) -> None:

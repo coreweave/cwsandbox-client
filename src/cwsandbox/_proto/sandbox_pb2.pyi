@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2025 CoreWeave, Inc.
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-PackageName: cwsandbox-client
+from cwsandbox._proto import resource_scope_pb2 as _resource_scope_pb2
 from cwsandbox._proto import runtime_class_pb2 as _runtime_class_pb2
 from google.api import annotations_pb2 as _annotations_pb2
 from google.api import field_behavior_pb2 as _field_behavior_pb2
@@ -100,6 +101,18 @@ class SortDirection(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     SORT_DIRECTION_DESCENDING: _ClassVar[SortDirection]
     SORT_DIRECTION_ASCENDING: _ClassVar[SortDirection]
 
+class SandboxLogStream(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SANDBOX_LOG_STREAM_UNSPECIFIED: _ClassVar[SandboxLogStream]
+    SANDBOX_LOG_STREAM_STDOUT: _ClassVar[SandboxLogStream]
+    SANDBOX_LOG_STREAM_STDERR: _ClassVar[SandboxLogStream]
+
+class ListSandboxLogsOrder(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    LIST_SANDBOX_LOGS_ORDER_UNSPECIFIED: _ClassVar[ListSandboxLogsOrder]
+    LIST_SANDBOX_LOGS_ORDER_ASC: _ClassVar[ListSandboxLogsOrder]
+    LIST_SANDBOX_LOGS_ORDER_DESC: _ClassVar[ListSandboxLogsOrder]
+
 class SnapshotState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     SNAPSHOT_STATE_UNSPECIFIED: _ClassVar[SnapshotState]
@@ -132,6 +145,12 @@ class SandboxDataProtocol(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     SANDBOX_DATA_PROTOCOL_UNSPECIFIED: _ClassVar[SandboxDataProtocol]
     SANDBOX_DATA_PROTOCOL_CONNECT_H2_V1: _ClassVar[SandboxDataProtocol]
+
+class CapacityType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CAPACITY_TYPE_UNSPECIFIED: _ClassVar[CapacityType]
+    CAPACITY_TYPE_ON_DEMAND: _ClassVar[CapacityType]
+    CAPACITY_TYPE_PREEMPTIBLE: _ClassVar[CapacityType]
 SANDBOX_MODE_UNSPECIFIED: SandboxMode
 SANDBOX_MODE_SERVERLESS: SandboxMode
 SANDBOX_MODE_CKS: SandboxMode
@@ -180,6 +199,12 @@ CONTROL_CONTAINER_ENGINE: Control
 SORT_DIRECTION_UNSPECIFIED: SortDirection
 SORT_DIRECTION_DESCENDING: SortDirection
 SORT_DIRECTION_ASCENDING: SortDirection
+SANDBOX_LOG_STREAM_UNSPECIFIED: SandboxLogStream
+SANDBOX_LOG_STREAM_STDOUT: SandboxLogStream
+SANDBOX_LOG_STREAM_STDERR: SandboxLogStream
+LIST_SANDBOX_LOGS_ORDER_UNSPECIFIED: ListSandboxLogsOrder
+LIST_SANDBOX_LOGS_ORDER_ASC: ListSandboxLogsOrder
+LIST_SANDBOX_LOGS_ORDER_DESC: ListSandboxLogsOrder
 SNAPSHOT_STATE_UNSPECIFIED: SnapshotState
 SNAPSHOT_STATE_CREATING: SnapshotState
 SNAPSHOT_STATE_READY: SnapshotState
@@ -198,6 +223,9 @@ SANDBOX_DATA_TRANSPORT_UNSPECIFIED: SandboxDataTransport
 SANDBOX_DATA_TRANSPORT_DIRECT_MTLS: SandboxDataTransport
 SANDBOX_DATA_PROTOCOL_UNSPECIFIED: SandboxDataProtocol
 SANDBOX_DATA_PROTOCOL_CONNECT_H2_V1: SandboxDataProtocol
+CAPACITY_TYPE_UNSPECIFIED: CapacityType
+CAPACITY_TYPE_ON_DEMAND: CapacityType
+CAPACITY_TYPE_PREEMPTIBLE: CapacityType
 
 class Sandbox(_message.Message):
     __slots__ = ("sandbox_id", "spec", "status", "source_template_id", "source_template_revision", "display_name", "endpoint_share_token", "control")
@@ -220,7 +248,7 @@ class Sandbox(_message.Message):
     def __init__(self, sandbox_id: _Optional[str] = ..., spec: _Optional[_Union[SandboxSpec, _Mapping]] = ..., status: _Optional[_Union[SandboxStatus, _Mapping]] = ..., source_template_id: _Optional[str] = ..., source_template_revision: _Optional[int] = ..., display_name: _Optional[str] = ..., endpoint_share_token: _Optional[str] = ..., control: _Optional[_Union[Control, str]] = ...) -> None: ...
 
 class SandboxSpec(_message.Message):
-    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services")
+    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services", "capacity_type")
     class AnnotationsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -244,6 +272,7 @@ class SandboxSpec(_message.Message):
     NETWORK_CONFIG_ID_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_CLASS_SELECTION_FIELD_NUMBER: _ClassVar[int]
     HEADLESS_SERVICES_FIELD_NUMBER: _ClassVar[int]
+    CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     containers: _containers.RepeatedCompositeFieldContainer[Container]
     volumes: _containers.RepeatedCompositeFieldContainer[SandboxVolume]
     services: _containers.RepeatedCompositeFieldContainer[Service]
@@ -260,7 +289,8 @@ class SandboxSpec(_message.Message):
     network_config_id: str
     runtime_class_selection: _runtime_class_pb2.RuntimeClass
     headless_services: bool
-    def __init__(self, containers: _Optional[_Iterable[_Union[Container, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ...) -> None: ...
+    capacity_type: CapacityType
+    def __init__(self, containers: _Optional[_Iterable[_Union[Container, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ..., capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class SecurityContext(_message.Message):
     __slots__ = ("run_as_user", "run_as_group", "privileged", "allow_privilege_escalation", "read_only_root_filesystem", "capabilities_add", "capabilities_drop", "seccomp_profile")
@@ -379,7 +409,7 @@ class PartialContainer(_message.Message):
     def __init__(self, name: _Optional[str] = ..., image: _Optional[str] = ..., command: _Optional[str] = ..., args: _Optional[_Iterable[str]] = ..., environment_variables: _Optional[_Mapping[str, str]] = ..., resources: _Optional[_Union[Resources, _Mapping]] = ..., files: _Optional[_Iterable[_Union[FileMount, _Mapping]]] = ..., volume_mounts: _Optional[_Iterable[_Union[VolumeMount, _Mapping]]] = ..., secret_stores: _Optional[_Iterable[_Union[SecretStoreReference, _Mapping]]] = ..., working_dir: _Optional[str] = ..., resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., security_context: _Optional[_Union[SecurityContext, _Mapping]] = ..., image_pull_credentials: _Optional[_Union[ImagePullCredentials, _Mapping]] = ..., primary: bool = ..., startup_probe: _Optional[_Union[Probe, _Mapping]] = ...) -> None: ...
 
 class PartialSandboxSpec(_message.Message):
-    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services")
+    __slots__ = ("containers", "volumes", "services", "max_lifetime_seconds", "network_ids", "object_storage_access", "tags", "runner_ids", "network", "annotations", "instance_type", "mode", "runtime_class", "network_config_id", "runtime_class_selection", "headless_services", "capacity_type")
     class AnnotationsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -403,6 +433,7 @@ class PartialSandboxSpec(_message.Message):
     NETWORK_CONFIG_ID_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_CLASS_SELECTION_FIELD_NUMBER: _ClassVar[int]
     HEADLESS_SERVICES_FIELD_NUMBER: _ClassVar[int]
+    CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     containers: _containers.RepeatedCompositeFieldContainer[PartialContainer]
     volumes: _containers.RepeatedCompositeFieldContainer[SandboxVolume]
     services: _containers.RepeatedCompositeFieldContainer[Service]
@@ -419,10 +450,11 @@ class PartialSandboxSpec(_message.Message):
     network_config_id: str
     runtime_class_selection: _runtime_class_pb2.RuntimeClass
     headless_services: bool
-    def __init__(self, containers: _Optional[_Iterable[_Union[PartialContainer, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ...) -> None: ...
+    capacity_type: CapacityType
+    def __init__(self, containers: _Optional[_Iterable[_Union[PartialContainer, _Mapping]]] = ..., volumes: _Optional[_Iterable[_Union[SandboxVolume, _Mapping]]] = ..., services: _Optional[_Iterable[_Union[Service, _Mapping]]] = ..., max_lifetime_seconds: _Optional[int] = ..., network_ids: _Optional[_Iterable[str]] = ..., object_storage_access: _Optional[_Union[ObjectStorageAccess, _Mapping]] = ..., tags: _Optional[_Iterable[str]] = ..., runner_ids: _Optional[_Iterable[str]] = ..., network: _Optional[_Union[NetworkOptions, _Mapping]] = ..., annotations: _Optional[_Mapping[str, str]] = ..., instance_type: _Optional[str] = ..., mode: _Optional[_Union[SandboxMode, str]] = ..., runtime_class: _Optional[str] = ..., network_config_id: _Optional[str] = ..., runtime_class_selection: _Optional[_Union[_runtime_class_pb2.RuntimeClass, str]] = ..., headless_services: bool = ..., capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class SandboxStatus(_message.Message):
-    __slots__ = ("state", "state_reason", "create_time", "start_time", "end_time", "services", "resource_usage", "exit_code", "effective_resources", "effective_max_lifetime_seconds", "container_statuses", "runner_id", "runner_group_id", "effective_ingress", "effective_egress", "effective_resource_requirements", "attached_volume_ids", "effective_runtime_class", "effective_dns_egress")
+    __slots__ = ("state", "state_reason", "create_time", "start_time", "end_time", "services", "resource_usage", "exit_code", "effective_resources", "effective_max_lifetime_seconds", "container_statuses", "runner_id", "runner_group_id", "effective_ingress", "effective_egress", "effective_resource_requirements", "attached_volume_ids", "effective_runtime_class", "effective_dns_egress", "effective_capacity_type")
     STATE_FIELD_NUMBER: _ClassVar[int]
     STATE_REASON_FIELD_NUMBER: _ClassVar[int]
     CREATE_TIME_FIELD_NUMBER: _ClassVar[int]
@@ -442,6 +474,7 @@ class SandboxStatus(_message.Message):
     ATTACHED_VOLUME_IDS_FIELD_NUMBER: _ClassVar[int]
     EFFECTIVE_RUNTIME_CLASS_FIELD_NUMBER: _ClassVar[int]
     EFFECTIVE_DNS_EGRESS_FIELD_NUMBER: _ClassVar[int]
+    EFFECTIVE_CAPACITY_TYPE_FIELD_NUMBER: _ClassVar[int]
     state: State
     state_reason: str
     create_time: _timestamp_pb2.Timestamp
@@ -461,7 +494,8 @@ class SandboxStatus(_message.Message):
     attached_volume_ids: _containers.RepeatedScalarFieldContainer[str]
     effective_runtime_class: str
     effective_dns_egress: DNSEgressMode
-    def __init__(self, state: _Optional[_Union[State, str]] = ..., state_reason: _Optional[str] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., start_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., services: _Optional[_Iterable[_Union[ServiceStatus, _Mapping]]] = ..., resource_usage: _Optional[_Union[ResourceUsage, _Mapping]] = ..., exit_code: _Optional[int] = ..., effective_resources: _Optional[_Union[Resources, _Mapping]] = ..., effective_max_lifetime_seconds: _Optional[int] = ..., container_statuses: _Optional[_Iterable[_Union[ContainerStatus, _Mapping]]] = ..., runner_id: _Optional[str] = ..., runner_group_id: _Optional[str] = ..., effective_ingress: _Optional[_Iterable[_Union[IngressRule, _Mapping]]] = ..., effective_egress: _Optional[_Iterable[_Union[EgressRule, _Mapping]]] = ..., effective_resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., attached_volume_ids: _Optional[_Iterable[str]] = ..., effective_runtime_class: _Optional[str] = ..., effective_dns_egress: _Optional[_Union[DNSEgressMode, str]] = ...) -> None: ...
+    effective_capacity_type: CapacityType
+    def __init__(self, state: _Optional[_Union[State, str]] = ..., state_reason: _Optional[str] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., start_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., services: _Optional[_Iterable[_Union[ServiceStatus, _Mapping]]] = ..., resource_usage: _Optional[_Union[ResourceUsage, _Mapping]] = ..., exit_code: _Optional[int] = ..., effective_resources: _Optional[_Union[Resources, _Mapping]] = ..., effective_max_lifetime_seconds: _Optional[int] = ..., container_statuses: _Optional[_Iterable[_Union[ContainerStatus, _Mapping]]] = ..., runner_id: _Optional[str] = ..., runner_group_id: _Optional[str] = ..., effective_ingress: _Optional[_Iterable[_Union[IngressRule, _Mapping]]] = ..., effective_egress: _Optional[_Iterable[_Union[EgressRule, _Mapping]]] = ..., effective_resource_requirements: _Optional[_Union[ResourceRequirements, _Mapping]] = ..., attached_volume_ids: _Optional[_Iterable[str]] = ..., effective_runtime_class: _Optional[str] = ..., effective_dns_egress: _Optional[_Union[DNSEgressMode, str]] = ..., effective_capacity_type: _Optional[_Union[CapacityType, str]] = ...) -> None: ...
 
 class ContainerStatus(_message.Message):
     __slots__ = ("name", "state", "exit_code", "restart_count")
@@ -870,7 +904,7 @@ class GetSandboxBuildLogsResponse(_message.Message):
     def __init__(self, url: _Optional[str] = ..., expire_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class ListSandboxesRequest(_message.Message):
-    __slots__ = ("page_size", "page_token", "tags", "state", "show_terminated", "runner_ids", "volume_ids", "sort_direction")
+    __slots__ = ("page_size", "page_token", "tags", "state", "show_terminated", "runner_ids", "volume_ids", "sort_direction", "filter", "order_by", "created_after", "created_before")
     PAGE_SIZE_FIELD_NUMBER: _ClassVar[int]
     PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     TAGS_FIELD_NUMBER: _ClassVar[int]
@@ -879,6 +913,10 @@ class ListSandboxesRequest(_message.Message):
     RUNNER_IDS_FIELD_NUMBER: _ClassVar[int]
     VOLUME_IDS_FIELD_NUMBER: _ClassVar[int]
     SORT_DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    FILTER_FIELD_NUMBER: _ClassVar[int]
+    ORDER_BY_FIELD_NUMBER: _ClassVar[int]
+    CREATED_AFTER_FIELD_NUMBER: _ClassVar[int]
+    CREATED_BEFORE_FIELD_NUMBER: _ClassVar[int]
     page_size: int
     page_token: str
     tags: _containers.RepeatedScalarFieldContainer[str]
@@ -887,7 +925,11 @@ class ListSandboxesRequest(_message.Message):
     runner_ids: _containers.RepeatedScalarFieldContainer[str]
     volume_ids: _containers.RepeatedScalarFieldContainer[str]
     sort_direction: SortDirection
-    def __init__(self, page_size: _Optional[int] = ..., page_token: _Optional[str] = ..., tags: _Optional[_Iterable[str]] = ..., state: _Optional[_Union[State, str]] = ..., show_terminated: bool = ..., runner_ids: _Optional[_Iterable[str]] = ..., volume_ids: _Optional[_Iterable[str]] = ..., sort_direction: _Optional[_Union[SortDirection, str]] = ...) -> None: ...
+    filter: str
+    order_by: str
+    created_after: _timestamp_pb2.Timestamp
+    created_before: _timestamp_pb2.Timestamp
+    def __init__(self, page_size: _Optional[int] = ..., page_token: _Optional[str] = ..., tags: _Optional[_Iterable[str]] = ..., state: _Optional[_Union[State, str]] = ..., show_terminated: bool = ..., runner_ids: _Optional[_Iterable[str]] = ..., volume_ids: _Optional[_Iterable[str]] = ..., sort_direction: _Optional[_Union[SortDirection, str]] = ..., filter: _Optional[str] = ..., order_by: _Optional[str] = ..., created_after: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., created_before: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class ListSandboxesResponse(_message.Message):
     __slots__ = ("sandboxes", "next_page_token")
@@ -898,18 +940,20 @@ class ListSandboxesResponse(_message.Message):
     def __init__(self, sandboxes: _Optional[_Iterable[_Union[Sandbox, _Mapping]]] = ..., next_page_token: _Optional[str] = ...) -> None: ...
 
 class DeleteSandboxRequest(_message.Message):
-    __slots__ = ("sandbox_id", "grace_period_seconds", "snapshot_volumes", "request_id", "allow_missing")
+    __slots__ = ("sandbox_id", "grace_period_seconds", "snapshot_volumes", "request_id", "allow_missing", "snapshot_scope")
     SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
     GRACE_PERIOD_SECONDS_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOT_VOLUMES_FIELD_NUMBER: _ClassVar[int]
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     ALLOW_MISSING_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_SCOPE_FIELD_NUMBER: _ClassVar[int]
     sandbox_id: str
     grace_period_seconds: int
     snapshot_volumes: _containers.RepeatedScalarFieldContainer[str]
     request_id: str
     allow_missing: bool
-    def __init__(self, sandbox_id: _Optional[str] = ..., grace_period_seconds: _Optional[int] = ..., snapshot_volumes: _Optional[_Iterable[str]] = ..., request_id: _Optional[str] = ..., allow_missing: bool = ...) -> None: ...
+    snapshot_scope: _resource_scope_pb2.ResourceScope
+    def __init__(self, sandbox_id: _Optional[str] = ..., grace_period_seconds: _Optional[int] = ..., snapshot_volumes: _Optional[_Iterable[str]] = ..., request_id: _Optional[str] = ..., allow_missing: bool = ..., snapshot_scope: _Optional[_Union[_resource_scope_pb2.ResourceScope, str]] = ...) -> None: ...
 
 class DeleteSandboxResponse(_message.Message):
     __slots__ = ("sandbox", "file_system_snapshot_ids")
@@ -997,7 +1041,7 @@ class ExecStreamClose(_message.Message):
     def __init__(self) -> None: ...
 
 class ExecStreamInit(_message.Message):
-    __slots__ = ("sandbox_id", "command", "tty", "tty_width", "tty_height", "env", "container")
+    __slots__ = ("sandbox_id", "command", "tty", "tty_width", "tty_height", "env", "container", "stdin")
     class EnvEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1012,6 +1056,7 @@ class ExecStreamInit(_message.Message):
     TTY_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     ENV_FIELD_NUMBER: _ClassVar[int]
     CONTAINER_FIELD_NUMBER: _ClassVar[int]
+    STDIN_FIELD_NUMBER: _ClassVar[int]
     sandbox_id: str
     command: _containers.RepeatedScalarFieldContainer[str]
     tty: bool
@@ -1019,7 +1064,8 @@ class ExecStreamInit(_message.Message):
     tty_height: int
     env: _containers.ScalarMap[str, str]
     container: str
-    def __init__(self, sandbox_id: _Optional[str] = ..., command: _Optional[_Iterable[str]] = ..., tty: bool = ..., tty_width: _Optional[int] = ..., tty_height: _Optional[int] = ..., env: _Optional[_Mapping[str, str]] = ..., container: _Optional[str] = ...) -> None: ...
+    stdin: bool
+    def __init__(self, sandbox_id: _Optional[str] = ..., command: _Optional[_Iterable[str]] = ..., tty: bool = ..., tty_width: _Optional[int] = ..., tty_height: _Optional[int] = ..., env: _Optional[_Mapping[str, str]] = ..., container: _Optional[str] = ..., stdin: bool = ...) -> None: ...
 
 class ExecStreamResize(_message.Message):
     __slots__ = ("width", "height")
@@ -1121,6 +1167,64 @@ class LogStreamError(_message.Message):
     code: str
     def __init__(self, message: _Optional[str] = ..., code: _Optional[str] = ...) -> None: ...
 
+class ListSandboxLogsRequest(_message.Message):
+    __slots__ = ("sandbox_id", "start_time", "end_time", "container", "stream", "text_contains", "page_size", "page_token", "order")
+    SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
+    START_TIME_FIELD_NUMBER: _ClassVar[int]
+    END_TIME_FIELD_NUMBER: _ClassVar[int]
+    CONTAINER_FIELD_NUMBER: _ClassVar[int]
+    STREAM_FIELD_NUMBER: _ClassVar[int]
+    TEXT_CONTAINS_FIELD_NUMBER: _ClassVar[int]
+    PAGE_SIZE_FIELD_NUMBER: _ClassVar[int]
+    PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    ORDER_FIELD_NUMBER: _ClassVar[int]
+    sandbox_id: str
+    start_time: _timestamp_pb2.Timestamp
+    end_time: _timestamp_pb2.Timestamp
+    container: str
+    stream: SandboxLogStream
+    text_contains: str
+    page_size: int
+    page_token: str
+    order: ListSandboxLogsOrder
+    def __init__(self, sandbox_id: _Optional[str] = ..., start_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., container: _Optional[str] = ..., stream: _Optional[_Union[SandboxLogStream, str]] = ..., text_contains: _Optional[str] = ..., page_size: _Optional[int] = ..., page_token: _Optional[str] = ..., order: _Optional[_Union[ListSandboxLogsOrder, str]] = ...) -> None: ...
+
+class StoredSandboxLogEntry(_message.Message):
+    __slots__ = ("event_id", "data", "timestamp", "container", "stream")
+    EVENT_ID_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
+    CONTAINER_FIELD_NUMBER: _ClassVar[int]
+    STREAM_FIELD_NUMBER: _ClassVar[int]
+    event_id: str
+    data: bytes
+    timestamp: _timestamp_pb2.Timestamp
+    container: str
+    stream: SandboxLogStream
+    def __init__(self, event_id: _Optional[str] = ..., data: _Optional[bytes] = ..., timestamp: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., container: _Optional[str] = ..., stream: _Optional[_Union[SandboxLogStream, str]] = ...) -> None: ...
+
+class ListSandboxLogsResponse(_message.Message):
+    __slots__ = ("entries", "next_page_token", "retention_expires_at")
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    NEXT_PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    RETENTION_EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
+    entries: _containers.RepeatedCompositeFieldContainer[StoredSandboxLogEntry]
+    next_page_token: str
+    retention_expires_at: _timestamp_pb2.Timestamp
+    def __init__(self, entries: _Optional[_Iterable[_Union[StoredSandboxLogEntry, _Mapping]]] = ..., next_page_token: _Optional[str] = ..., retention_expires_at: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class DeleteSandboxLogsRequest(_message.Message):
+    __slots__ = ("sandbox_id",)
+    SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
+    sandbox_id: str
+    def __init__(self, sandbox_id: _Optional[str] = ...) -> None: ...
+
+class DeleteSandboxLogsResponse(_message.Message):
+    __slots__ = ("deleted_at",)
+    DELETED_AT_FIELD_NUMBER: _ClassVar[int]
+    deleted_at: _timestamp_pb2.Timestamp
+    def __init__(self, deleted_at: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
 class WriteFileRequest(_message.Message):
     __slots__ = ("sandbox_id", "path", "content", "container")
     SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1154,7 +1258,7 @@ class ReadFileResponse(_message.Message):
     def __init__(self, content: _Optional[bytes] = ...) -> None: ...
 
 class FileSystemSnapshot(_message.Message):
-    __slots__ = ("file_system_snapshot_id", "state", "state_reason", "size_bytes", "source_sandbox_id", "trigger", "create_time", "complete_time", "source_volume_name", "object_bucket", "updated_at", "request_id")
+    __slots__ = ("file_system_snapshot_id", "state", "state_reason", "size_bytes", "source_sandbox_id", "trigger", "create_time", "complete_time", "source_volume_name", "object_bucket", "updated_at", "request_id", "scope", "create_user_id")
     FILE_SYSTEM_SNAPSHOT_ID_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     STATE_REASON_FIELD_NUMBER: _ClassVar[int]
@@ -1167,6 +1271,8 @@ class FileSystemSnapshot(_message.Message):
     OBJECT_BUCKET_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    CREATE_USER_ID_FIELD_NUMBER: _ClassVar[int]
     file_system_snapshot_id: str
     state: SnapshotState
     state_reason: str
@@ -1179,17 +1285,21 @@ class FileSystemSnapshot(_message.Message):
     object_bucket: str
     updated_at: _timestamp_pb2.Timestamp
     request_id: str
-    def __init__(self, file_system_snapshot_id: _Optional[str] = ..., state: _Optional[_Union[SnapshotState, str]] = ..., state_reason: _Optional[str] = ..., size_bytes: _Optional[int] = ..., source_sandbox_id: _Optional[str] = ..., trigger: _Optional[_Union[SnapshotTrigger, str]] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., complete_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., source_volume_name: _Optional[str] = ..., object_bucket: _Optional[str] = ..., updated_at: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., request_id: _Optional[str] = ...) -> None: ...
+    scope: _resource_scope_pb2.ResourceScope
+    create_user_id: str
+    def __init__(self, file_system_snapshot_id: _Optional[str] = ..., state: _Optional[_Union[SnapshotState, str]] = ..., state_reason: _Optional[str] = ..., size_bytes: _Optional[int] = ..., source_sandbox_id: _Optional[str] = ..., trigger: _Optional[_Union[SnapshotTrigger, str]] = ..., create_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., complete_time: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., source_volume_name: _Optional[str] = ..., object_bucket: _Optional[str] = ..., updated_at: _Optional[_Union[_timestamp_pb2.Timestamp, _Mapping]] = ..., request_id: _Optional[str] = ..., scope: _Optional[_Union[_resource_scope_pb2.ResourceScope, str]] = ..., create_user_id: _Optional[str] = ...) -> None: ...
 
 class CreateFileSystemSnapshotRequest(_message.Message):
-    __slots__ = ("sandbox_id", "request_id", "scratch_volume_name")
+    __slots__ = ("sandbox_id", "request_id", "scratch_volume_name", "scope")
     SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     SCRATCH_VOLUME_NAME_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
     sandbox_id: str
     request_id: str
     scratch_volume_name: str
-    def __init__(self, sandbox_id: _Optional[str] = ..., request_id: _Optional[str] = ..., scratch_volume_name: _Optional[str] = ...) -> None: ...
+    scope: _resource_scope_pb2.ResourceScope
+    def __init__(self, sandbox_id: _Optional[str] = ..., request_id: _Optional[str] = ..., scratch_volume_name: _Optional[str] = ..., scope: _Optional[_Union[_resource_scope_pb2.ResourceScope, str]] = ...) -> None: ...
 
 class GetFileSystemSnapshotRequest(_message.Message):
     __slots__ = ("file_system_snapshot_id",)
@@ -1198,14 +1308,16 @@ class GetFileSystemSnapshotRequest(_message.Message):
     def __init__(self, file_system_snapshot_id: _Optional[str] = ...) -> None: ...
 
 class ListFileSystemSnapshotsRequest(_message.Message):
-    __slots__ = ("page_size", "page_token", "source_sandbox_id")
+    __slots__ = ("page_size", "page_token", "source_sandbox_id", "scope")
     PAGE_SIZE_FIELD_NUMBER: _ClassVar[int]
     PAGE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     SOURCE_SANDBOX_ID_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
     page_size: int
     page_token: str
     source_sandbox_id: str
-    def __init__(self, page_size: _Optional[int] = ..., page_token: _Optional[str] = ..., source_sandbox_id: _Optional[str] = ...) -> None: ...
+    scope: _resource_scope_pb2.ResourceScope
+    def __init__(self, page_size: _Optional[int] = ..., page_token: _Optional[str] = ..., source_sandbox_id: _Optional[str] = ..., scope: _Optional[_Union[_resource_scope_pb2.ResourceScope, str]] = ...) -> None: ...
 
 class ListFileSystemSnapshotsResponse(_message.Message):
     __slots__ = ("file_system_snapshots", "next_page_token")

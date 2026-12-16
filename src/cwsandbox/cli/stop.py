@@ -10,6 +10,7 @@ import click
 
 from cwsandbox import Sandbox
 from cwsandbox._defaults import DEFAULT_GRACEFUL_SHUTDOWN_SECONDS
+from cwsandbox.cli.snapshots import _SCOPE_CHOICES
 from cwsandbox.exceptions import SandboxNotFoundError
 
 
@@ -26,6 +27,11 @@ from cwsandbox.exceptions import SandboxNotFoundError
     is_flag=True,
     default=False,
     help="Capture a file-system snapshot before stopping.",
+)
+@click.option(
+    "--snapshot-scope",
+    type=click.Choice(_SCOPE_CHOICES, case_sensitive=False),
+    help="Visibility for all snapshots taken with --snapshot-on-stop. Defaults to tenant_org.",
 )
 @click.option(
     "--wait-for-snapshot/--no-wait-for-snapshot",
@@ -49,6 +55,7 @@ def stop_sandbox(
     sandbox_id: str,
     missing_ok: bool,
     snapshot_on_stop: bool,
+    snapshot_scope: str | None,
     wait_for_snapshot: bool,
     request_id: str | None,
     graceful_shutdown_seconds: float,
@@ -66,6 +73,8 @@ def stop_sandbox(
 
         cwsandbox stop <sandbox-id> --graceful-shutdown-seconds 30
     """
+    if snapshot_scope is not None and not snapshot_on_stop:
+        raise click.UsageError("--snapshot-scope requires --snapshot-on-stop.")
     if not snapshot_on_stop and not wait_for_snapshot:
         raise click.UsageError("--no-wait-for-snapshot requires --snapshot-on-stop.")
     if request_id is not None and not snapshot_on_stop:
@@ -82,6 +91,7 @@ def stop_sandbox(
 
     sandbox.stop(
         snapshot_on_stop=snapshot_on_stop,
+        snapshot_scope=snapshot_scope,
         graceful_shutdown_seconds=graceful_shutdown_seconds,
         missing_ok=missing_ok,
         wait_for_ready=wait_for_snapshot,

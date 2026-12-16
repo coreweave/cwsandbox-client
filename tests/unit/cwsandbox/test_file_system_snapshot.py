@@ -22,6 +22,7 @@ from cwsandbox import (
     FileSystemSnapshotOptions,
     FileSystemSnapshotStatus,
     FileSystemSnapshotTrigger,
+    ResourceScope,
     Sandbox,
     SandboxDefaults,
     SandboxStatus,
@@ -46,7 +47,7 @@ from cwsandbox._error_info import (
     CWSANDBOX_FSS_WAIT_TIMEOUT,
     CWSANDBOX_INVALID_REQUEST,
 )
-from cwsandbox._proto import sandbox_pb2, settings_pb2
+from cwsandbox._proto import resource_scope_pb2, sandbox_pb2, settings_pb2
 from cwsandbox._sandbox import _NotStarted, _Running, _Starting, _Stopping, _Terminal
 from cwsandbox.exceptions import (
     SandboxError,
@@ -154,6 +155,12 @@ class TestFileSystemSnapshotOptions:
 
 
 class TestProtoConversions:
+    @pytest.mark.parametrize("value", [0, 999])
+    def test_unknown_or_missing_scope(self, value: int) -> None:
+        record = sandbox_module._snapshot_from_proto(sandbox_pb2.FileSystemSnapshot(scope=value))
+        assert record.scope == ResourceScope.UNSPECIFIED
+        assert record.create_user_id == ""
+
     @pytest.mark.parametrize(
         ("proto_value", "expected"),
         [
@@ -197,6 +204,8 @@ class TestProtoConversions:
             size_bytes=4096,
             source_sandbox_id="sb-1",
             trigger=sandbox_pb2.SNAPSHOT_TRIGGER_MANUAL,
+            scope=resource_scope_pb2.RESOURCE_SCOPE_TENANT_ORG,
+            create_user_id="u-1",
             request_id="k",
             object_bucket="bucket-x",
             create_time=ts,
@@ -205,6 +214,8 @@ class TestProtoConversions:
         )
         snap = sandbox_module._snapshot_from_proto(proto)
         assert snap.file_system_snapshot_id == "fss-9"
+        assert snap.scope == ResourceScope.TENANT_ORG
+        assert snap.create_user_id == "u-1"
         assert snap.status == FileSystemSnapshotStatus.READY
         assert snap.size_bytes == 4096
         assert snap.source_sandbox_id == "sb-1"
@@ -400,7 +411,23 @@ class TestStartWiring:
 
 
 class TestStopWiring:
-    def test_snapshot_on_stop_sends_renamed_field_and_captures_id(self) -> None:
+    def test_scope_requires_snapshot_on_stop(self) -> None:
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        with pytest.raises(ValueError, match="snapshot_on_stop"):
+            sandbox.stop(snapshot_scope="user")
+
+    @pytest.mark.parametrize(
+        ("scope", "wire_scope"),
+        [
+            (None, resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED),
+            (ResourceScope.UNSPECIFIED, resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED),
+            (ResourceScope.USER, resource_scope_pb2.RESOURCE_SCOPE_USER),
+            ("tenant_org", resource_scope_pb2.RESOURCE_SCOPE_TENANT_ORG),
+        ],
+    )
+    def test_snapshot_on_stop_sends_scope_and_captures_id(
+        self, scope: str | None, wire_scope: int
+    ) -> None:
         sandbox = Sandbox(command="sleep", args=["infinity"])
         sandbox._sandbox_id = "sb-1"
         sandbox._state = _Starting(sandbox_id="sb-1")
@@ -416,9 +443,10 @@ class TestStopWiring:
         )
 
         with patch.object(sandbox, "_await_terminal_after_stop", new_callable=AsyncMock):
-            sandbox.stop(snapshot_on_stop=True, request_id="k").result()
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope=scope, request_id="k").result()
 
         request = stub.DeleteSandbox.call_args[0][0]
+        assert request.snapshot_scope == wire_scope
         assert list(request.snapshot_volumes) == ["workspace"]
         assert request.request_id == "k"
         assert request.allow_missing is False
@@ -625,20 +653,198 @@ class TestSnapshotOnStopConflict:
         sandbox = Sandbox(command="sleep", args=["infinity"])
         sandbox._sandbox_id = "sb-1"
         sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
-        sandbox._file_system_snapshot_id = None
         with pytest.raises(SnapshotOnStopConflictError, match="already stopped"):
             sandbox.stop(snapshot_on_stop=True).result()
 
-    def test_idempotent_when_snapshot_already_captured(self) -> None:
-        # A prior snapshot-on-stop already produced an ID; a repeat request is
-        # convergent (the snapshot the caller asked for exists), so it returns
-        # rather than raising.
+    def test_plain_cleanup_after_poll_timeout_preserves_snapshot_scope(self) -> None:
         sandbox = Sandbox(command="sleep", args=["infinity"])
         sandbox._sandbox_id = "sb-1"
-        sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
-        sandbox._file_system_snapshot_id = "fss-prior"
+        sandbox._state = _Running(sandbox_id="sb-1")
+        sandbox._scratch_volume_names = ("workspace",)
+        sandbox._channel = MagicMock()
+        sandbox._channel.close = AsyncMock()
+        stub = MagicMock()
+        sandbox._stub = stub
+        stub.DeleteSandbox = AsyncMock(
+            return_value=sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-shared"])
+        )
+        stub.GetFileSystemSnapshot = AsyncMock(return_value=_ready_snapshot_proto("fss-shared"))
+        terminal = sandbox_module._as_sandbox_view(
+            sandbox_pb2.Sandbox(
+                sandbox_id="sb-1",
+                status=sandbox_pb2.SandboxStatus(state=sandbox_pb2.STATE_COMPLETED, exit_code=0),
+            )
+        )
+        with patch.object(
+            sandbox, "_poll_with_retry", side_effect=[SandboxTimeoutError("timeout"), terminal]
+        ):
+            with pytest.raises(SandboxTimeoutError):
+                sandbox.stop(snapshot_on_stop=True).result()
+            # Cleanup only observes termination after the snapshot was accepted.
+            sandbox.stop().result()
+
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope="user").result()
+        sandbox.stop(snapshot_on_stop=True, snapshot_scope="tenant_org").result()
+        assert sandbox.file_system_snapshot_id == "fss-shared"
+        stub.DeleteSandbox.assert_awaited_once()
+        stub.GetFileSystemSnapshot.assert_awaited_once()
+
+    async def test_failed_archive_retry_cannot_join_plain_cleanup(self) -> None:
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        sandbox._sandbox_id = "sb-1"
+        sandbox._state = _Running(sandbox_id="sb-1")
+        sandbox._scratch_volume_names = ("workspace",)
+        sandbox._channel = MagicMock()
+        sandbox._channel.close = AsyncMock()
+        stub = MagicMock()
+        sandbox._stub = stub
+        stub.DeleteSandbox = AsyncMock(
+            return_value=sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-failed"])
+        )
+        stub.GetFileSystemSnapshot = AsyncMock(
+            return_value=sandbox_pb2.FileSystemSnapshot(
+                file_system_snapshot_id="fss-failed", state=sandbox_pb2.SNAPSHOT_STATE_FAILED
+            )
+        )
+        with pytest.raises(SandboxSnapshotError) as initial:
+            await sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def observe() -> None:
+            started.set()
+            await release.wait()
+            sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
+
+        with patch.object(sandbox, "_await_terminal_after_stop", side_effect=observe):
+            cleanup = asyncio.create_task(sandbox._stop_async())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                with pytest.raises(SnapshotOnStopConflictError, match="plain stop"):
+                    await asyncio.wait_for(
+                        sandbox._stop_async(
+                            snapshot_on_stop=True, snapshot_scope=ResourceScope.USER
+                        ),
+                        timeout=2,
+                    )
+            finally:
+                release.set()
+                await cleanup
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            await sandbox._stop_async(snapshot_on_stop=True)
+        with pytest.raises(SandboxSnapshotError) as retry:
+            await sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
+        assert str(retry.value) == str(initial.value)
+        assert retry.value.file_system_snapshot_id == "fss-failed"
+        assert sandbox.file_system_snapshot_id == "fss-failed"
+        stub.DeleteSandbox.assert_awaited_once()
+        stub.GetFileSystemSnapshot.assert_awaited_once()
+
+    @pytest.fixture
+    def snapshot_stop(self, monkeypatch: pytest.MonkeyPatch) -> tuple[Sandbox, MagicMock]:
+        sandbox = Sandbox(command="sleep", args=["infinity"])
+        sandbox._sandbox_id = "sb-1"
+        sandbox._state = _Running(sandbox_id="sb-1")
+        sandbox._scratch_volume_names = ("workspace",)
+        stub = MagicMock()
+        stub.DeleteSandbox = AsyncMock(
+            return_value=sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-prior"])
+        )
+        stub.GetSandbox = AsyncMock(
+            return_value=sandbox_pb2.Sandbox(
+                sandbox_id="sb-1",
+                status=sandbox_pb2.SandboxStatus(state=sandbox_pb2.STATE_COMPLETED, exit_code=0),
+            )
+        )
+        stub.GetFileSystemSnapshot = AsyncMock(return_value=_ready_snapshot_proto("fss-prior"))
+        monkeypatch.setattr(
+            sandbox_module, "create_channel", lambda *_: MagicMock(close=AsyncMock())
+        )
+        monkeypatch.setattr(
+            "cwsandbox._sandbox.sandbox_pb2_grpc.SandboxServiceStub", lambda _: stub
+        )
+        return sandbox, stub
+
+    def test_wait_after_no_wait_checks_archive_once(
+        self, snapshot_stop: tuple[Sandbox, MagicMock]
+    ) -> None:
+        sandbox, stub = snapshot_stop
+        sandbox.stop(snapshot_on_stop=True, wait_for_ready=False).result()
+        sandbox.stop(
+            snapshot_on_stop=True, snapshot_scope="unspecified", wait_for_ready=False
+        ).result()
+        stub.GetFileSystemSnapshot.assert_not_awaited()
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope="user").result()
+        stub.GetFileSystemSnapshot.assert_not_awaited()
+        sandbox.stop(snapshot_on_stop=True, snapshot_scope="tenant_org").result()
         sandbox.stop(snapshot_on_stop=True).result()
         assert sandbox.file_system_snapshot_id == "fss-prior"
+        stub.DeleteSandbox.assert_awaited_once()
+        stub.GetFileSystemSnapshot.assert_awaited_once()
+
+    def test_wait_after_archive_timeout_resumes_at_unconfirmed_id(
+        self, snapshot_stop: tuple[Sandbox, MagicMock]
+    ) -> None:
+        sandbox, stub = snapshot_stop
+        sandbox._scratch_volume_names = ("workspace", "data")
+        stub.DeleteSandbox.return_value.file_system_snapshot_ids.append("fss-data")
+        stub.GetFileSystemSnapshot.side_effect = [
+            _ready_snapshot_proto("fss-prior"),
+            SnapshotWaitTimeoutError("timeout", file_system_snapshot_id="fss-data"),
+            sandbox_pb2.FileSystemSnapshot(
+                file_system_snapshot_id="fss-data",
+                state=sandbox_pb2.SNAPSHOT_STATE_FAILED,
+                state_reason="archive failed",
+            ),
+        ]
+        with pytest.raises(SnapshotWaitTimeoutError):
+            sandbox.stop(snapshot_on_stop=True, snapshot_scope="user").result()
+        sandbox.stop().result()
+        assert sandbox.status == SandboxStatus.COMPLETED
+        for _ in range(2):
+            with pytest.raises(SandboxSnapshotError, match="archive failed") as exc:
+                sandbox.stop(snapshot_on_stop=True, snapshot_scope="user").result()
+            assert exc.value.file_system_snapshot_id == "fss-data"
+        assert sandbox.file_system_snapshot_id == "fss-prior"
+        stub.DeleteSandbox.assert_awaited_once()
+        assert [
+            call.args[0].file_system_snapshot_id
+            for call in stub.GetFileSystemSnapshot.await_args_list
+        ] == ["fss-prior", "fss-data", "fss-data"]
+
+    async def test_new_stop_does_not_join_finished_failure(
+        self, snapshot_stop: tuple[Sandbox, MagicMock]
+    ) -> None:
+        sandbox, stub = snapshot_stop
+        retry: asyncio.Task[None] | None = None
+
+        async def delete(
+            request: sandbox_pb2.DeleteSandboxRequest, **_: object
+        ) -> sandbox_pb2.DeleteSandboxResponse:
+            nonlocal retry
+            if not request.snapshot_volumes:
+                # Schedule the new caller ahead of the first task's completion callback.
+                retry = asyncio.create_task(
+                    sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
+                )
+                raise _bare_rpc_error(grpc.StatusCode.INVALID_ARGUMENT)
+            return sandbox_pb2.DeleteSandboxResponse(file_system_snapshot_ids=["fss-new"])
+
+        stub.DeleteSandbox.side_effect = delete
+        stub.GetFileSystemSnapshot.return_value = _ready_snapshot_proto("fss-new")
+        with pytest.raises(SandboxError):
+            await sandbox._stop_async()
+        assert retry is not None
+        await retry
+        assert sandbox.file_system_snapshot_id == "fss-new"
+        assert stub.DeleteSandbox.await_count == 2
+        assert (
+            stub.DeleteSandbox.await_args.args[0].snapshot_scope
+            == resource_scope_pb2.RESOURCE_SCOPE_USER
+        )
 
     def test_does_not_raise_when_cancelled_before_start(self) -> None:
         # Never started: no mount to archive, so this is the normal no-op path,
@@ -654,7 +860,7 @@ class TestSnapshotOnStopConflict:
         # Simulate a plain stop already in flight (no snapshot).
         sandbox._stop_task = MagicMock()
         sandbox._stop_task.done.return_value = False
-        sandbox._stop_snapshot_requested = False
+        sandbox._stop_snapshot_scope = None
         with pytest.raises(SnapshotOnStopConflictError, match="plain stop is already in progress"):
             sandbox._reject_unsatisfiable_snapshot_on_stop()
 
@@ -665,7 +871,9 @@ class TestSnapshotOnStopConflict:
         # The in-flight stop is itself a snapshot-on-stop: joining is safe.
         sandbox._stop_task = MagicMock()
         sandbox._stop_task.done.return_value = False
-        sandbox._stop_snapshot_requested = True
+        sandbox._stop_snapshot_scope = ResourceScope.TENANT_ORG
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            sandbox._reject_unsatisfiable_snapshot_on_stop(ResourceScope.USER)
         sandbox._reject_unsatisfiable_snapshot_on_stop()  # does not raise
 
     async def test_in_flight_plain_stop_is_left_untouched_on_conflict(self) -> None:
@@ -679,7 +887,7 @@ class TestSnapshotOnStopConflict:
             await asyncio.sleep(3600)
 
         sandbox._stop_task = asyncio.create_task(_never())
-        sandbox._stop_snapshot_requested = False
+        sandbox._stop_snapshot_scope = None
         try:
             with pytest.raises(SnapshotOnStopConflictError):
                 await sandbox._stop_async(snapshot_on_stop=True)
@@ -712,7 +920,8 @@ def _ready_snapshot_proto(file_system_snapshot_id: str = "fss-1") -> sandbox_pb2
 
 
 class TestSnapshotMethod:
-    def test_snapshot_returns_id(self) -> None:
+    @pytest.mark.parametrize("scope", [None, ResourceScope.UNSPECIFIED, "unspecified"])
+    def test_snapshot_returns_id(self, scope: str | None) -> None:
         sandbox = Sandbox(
             command="sleep",
             args=["infinity"],
@@ -729,7 +938,9 @@ class TestSnapshotMethod:
                 sandbox, "_wait_until_running_async", new_callable=AsyncMock
             ) as wait_running,
         ):
-            snapshot_id = sandbox.snapshot(request_id="k", wait_for_ready=False).result()
+            snapshot_id = sandbox.snapshot(
+                request_id="k", scope=scope, wait_for_ready=False
+            ).result()
         # snapshot() waits for RUNNING before archiving the mount.
         wait_running.assert_awaited()
         # snapshot() returns just the ID; it does NOT fetch the full record.
@@ -738,6 +949,7 @@ class TestSnapshotMethod:
         create_req = sandbox._stub.CreateFileSystemSnapshot.call_args[0][0]
         assert create_req.sandbox_id == "sb-1"
         assert create_req.request_id == "k"
+        assert create_req.scope == resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED
         assert create_req.scratch_volume_name == "data"
 
     def test_snapshot_raises_when_multiple_scratch_volumes(self) -> None:
@@ -795,6 +1007,13 @@ class TestCreateSnapshotMethod:
         sandbox._stub = MagicMock()
         return sandbox
 
+    def test_invalid_scope_fails_before_start(self) -> None:
+        sandbox = self._sandbox()
+        with patch.object(sandbox, "_ensure_started_async", new_callable=AsyncMock) as start:
+            with pytest.raises(ValueError, match="ResourceScope"):
+                sandbox.create_snapshot(scope="users").result()
+        start.assert_not_awaited()
+
     def test_no_wait_returns_create_response_record(self) -> None:
         sandbox = self._sandbox()
         create_resp = sandbox_pb2.FileSystemSnapshot(
@@ -803,6 +1022,8 @@ class TestCreateSnapshotMethod:
             source_sandbox_id="sb-1",
             source_volume_name="data",
             trigger=sandbox_pb2.SNAPSHOT_TRIGGER_MANUAL,
+            scope=resource_scope_pb2.RESOURCE_SCOPE_USER,
+            create_user_id="u-1",
             request_id="k",
         )
         sandbox._stub.CreateFileSystemSnapshot = AsyncMock(return_value=create_resp)
@@ -813,7 +1034,13 @@ class TestCreateSnapshotMethod:
                 sandbox, "_wait_until_running_async", new_callable=AsyncMock
             ) as wait_running,
         ):
-            snap = sandbox.create_snapshot(request_id="k", wait_for_ready=False).result()
+            snap = sandbox.create_snapshot(
+                scope=ResourceScope.USER, request_id="k", wait_for_ready=False
+            ).result()
+        assert snap.scope == ResourceScope.USER
+        assert snap.create_user_id == "u-1"
+        req = sandbox._stub.CreateFileSystemSnapshot.call_args[0][0]
+        assert req.scope == resource_scope_pb2.RESOURCE_SCOPE_USER
         wait_running.assert_awaited()
         assert snap.file_system_snapshot_id == "fss-1"
         assert snap.status == FileSystemSnapshotStatus.CREATING
@@ -1055,49 +1282,70 @@ class TestManagementClassmethods:
         # than resuming at "tok1" and dropping page 1.
         assert {s.file_system_snapshot_id for s in listed} == {"a", "b"}
 
-    def test_list_snapshots_sends_source_filter_on_every_page(self) -> None:
-        """source_sandbox_id goes to the server on the first and later pages.
+    def test_invalid_list_scope_fails_before_auth(self) -> None:
+        with patch.object(sandbox_module, "resolve_auth_metadata") as auth:
+            with pytest.raises(ValueError, match="ResourceScope"):
+                Sandbox.list_snapshots(scope="users").result()
+        auth.assert_not_called()
 
-        The server ties a page token to the source filter it was issued for,
-        so every page request must carry the same value.
-        """
+    def test_list_snapshots_checks_scope_and_source_across_pages(self) -> None:
+        """A server can ignore filters or omit scope on older records."""
+        user = resource_scope_pb2.RESOURCE_SCOPE_USER
+        org = resource_scope_pb2.RESOURCE_SCOPE_TENANT_ORG
+
+        def record(
+            snapshot_id: str, source: str, scope: resource_scope_pb2.ResourceScope
+        ) -> sandbox_pb2.FileSystemSnapshot:
+            return sandbox_pb2.FileSystemSnapshot(
+                file_system_snapshot_id=snapshot_id, source_sandbox_id=source, scope=scope
+            )
+
         pages = {
             "": sandbox_pb2.ListFileSystemSnapshotsResponse(
-                file_system_snapshots=[
-                    sandbox_pb2.FileSystemSnapshot(
-                        file_system_snapshot_id="a", source_sandbox_id="sb-1"
-                    )
-                ],
+                file_system_snapshots=[record("a", "sb-1", user), record("shared", "sb-1", org)],
                 next_page_token="tok1",
             ),
             "tok1": sandbox_pb2.ListFileSystemSnapshotsResponse(
                 file_system_snapshots=[
-                    sandbox_pb2.FileSystemSnapshot(
-                        file_system_snapshot_id="b", source_sandbox_id="sb-1"
-                    )
+                    record("legacy", "sb-1", resource_scope_pb2.RESOURCE_SCOPE_UNSPECIFIED),
+                    record("b", "sb-1", user),
+                    record("other", "sb-2", user),
                 ],
                 next_page_token="",
             ),
         }
         # paginate_async mutates the request in place, so record the fields
         # as each call sees them.
-        calls: list[tuple[str, str]] = []
+        calls: list[tuple[str, str, int]] = []
 
         async def fake_list(request, *, metadata, timeout):  # type: ignore[no-untyped-def]
-            calls.append((request.page_token, request.source_sandbox_id))
+            calls.append((request.page_token, request.source_sandbox_id, request.scope))
             return pages[request.page_token]
 
         mock_stub = MagicMock()
         mock_stub.ListFileSystemSnapshots = fake_list
         patches = self._patch_channel(mock_stub)
         with patches[0], patches[1], patches[2], patches[3]:
-            listed = Sandbox.list_snapshots(source_sandbox_id="sb-1").result()
+            listed = Sandbox.list_snapshots(source_sandbox_id="sb-1", scope="user").result()
             assert [s.file_system_snapshot_id for s in listed] == ["a", "b"]
-            assert calls == [("", "sb-1"), ("tok1", "sb-1")]
+            assert calls == [("", "sb-1", user), ("tok1", "sb-1", user)]
 
             calls.clear()
-            Sandbox.list_snapshots().result()
-            assert calls == [("", ""), ("tok1", "")]
+            shared = Sandbox.list_snapshots(scope=ResourceScope.TENANT_ORG).result()
+            assert [s.file_system_snapshot_id for s in shared] == ["shared"]
+            assert calls == [("", "", org), ("tok1", "", org)]
+
+            for scope in (None, ResourceScope.UNSPECIFIED):
+                calls.clear()
+                visible = Sandbox.list_snapshots(scope=scope).result()
+                assert [s.file_system_snapshot_id for s in visible] == [
+                    "a",
+                    "shared",
+                    "legacy",
+                    "b",
+                    "other",
+                ]
+                assert calls == [("", "", 0), ("tok1", "", 0)]
 
     def test_delete_snapshot_success(self) -> None:
         mock_stub = MagicMock()
@@ -1242,13 +1490,14 @@ class TestTransientRetry:
             patch.object(sandbox, "_wait_until_running_async", new_callable=AsyncMock),
             patch("cwsandbox._sandbox.asyncio.sleep", new_callable=AsyncMock),
         ):
-            snapshot_id = sandbox.snapshot(wait_for_ready=False).result()
+            snapshot_id = sandbox.snapshot(scope="user", wait_for_ready=False).result()
 
         assert snapshot_id == "fss-1"
         assert sandbox._stub.CreateFileSystemSnapshot.call_count == 2
         # The caller passed no idempotency_key, so one was generated and the
         # retried attempt reuses it (so a committed-but-lost create dedups).
         calls = sandbox._stub.CreateFileSystemSnapshot.call_args_list
+        assert all(c.args[0].scope == resource_scope_pb2.RESOURCE_SCOPE_USER for c in calls)
         first_key = calls[0][0][0].request_id
         second_key = calls[1][0][0].request_id
         assert first_key
