@@ -18,6 +18,9 @@ from cwsandbox import (
     Secret,
     SecurityContext,
 )
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 
 def test_mounted_file_and_security_context(sandbox_defaults: SandboxDefaults) -> None:

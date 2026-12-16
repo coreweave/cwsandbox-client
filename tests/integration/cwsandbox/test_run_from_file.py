@@ -16,6 +16,9 @@ from uuid import uuid4
 
 from cwsandbox import ResourceOptions, Sandbox, SandboxControl, SandboxDefaults
 from cwsandbox._sandbox import SandboxStatus
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 _COMPOSE = Path(__file__).parent / "testdata" / "cache-api.docker-compose.yaml"
 _RESOURCES = ResourceOptions(

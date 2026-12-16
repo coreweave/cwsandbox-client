@@ -14,6 +14,9 @@ from uuid import uuid4
 import pytest
 
 from cwsandbox import Sandbox, SandboxDefaults, results, wait
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 GLOBAL_CONSTANT = 42
 

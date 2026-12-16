@@ -22,7 +22,10 @@ from cwsandbox import (
     ServiceVisibility,
     list_runners,
 )
+from tests.integration.conftest import retry_on_disconnect
 from tests.integration.cwsandbox.conftest import _SESSION_TAG
+
+pytestmark = retry_on_disconnect
 
 _OWN_ADDRESS = "import socket; print(socket.gethostbyname(socket.gethostname()))"
 

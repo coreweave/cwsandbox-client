@@ -13,6 +13,9 @@ import pytest
 
 from cwsandbox import DataPlaneMode, Sandbox, SandboxDefaults
 from cwsandbox.exceptions import SandboxExecutionError, SandboxFileError, SandboxTimeoutError
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 
 @pytest.fixture
