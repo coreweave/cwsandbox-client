@@ -47,11 +47,12 @@ def test_exec_decodes_split_utf8_on_both_streams(gateway_sandbox: SandboxDefault
     """A scalar split across writes survives streaming, on stdout and stderr independently."""
     script = """
 import os, time
-for fd in (1, 2):
-    os.write(fd, b'prefix ' + '🌐'.encode()[:2])
+streams = [(1, '🌐'.encode()), (2, '€'.encode())]
+for fd, symbol in streams:
+    os.write(fd, b'prefix ' + symbol[:2])
 time.sleep(0.2)
-for fd in (1, 2):
-    os.write(fd, '🌐'.encode()[2:] + b' suffix\\n')
+for fd, symbol in streams:
+    os.write(fd, symbol[2:] + b' suffix\\n')
 """
     with Sandbox.run(defaults=gateway_sandbox) as sandbox:
         process = sandbox.exec(["python", "-c", script], timeout_seconds=15)
@@ -59,7 +60,8 @@ for fd in (1, 2):
         err = "".join(process.stderr)
         result = process.result()
         assert result.returncode == 0
-        assert out == err == "prefix 🌐 suffix\n"
+        assert out == "prefix 🌐 suffix\n"
+        assert err == "prefix € suffix\n"
         assert result.stdout == out
         assert result.stderr == err
 
@@ -69,7 +71,11 @@ async def test_exec_deadline_rejects_late_writes_and_leaves_sandbox_usable(
 ) -> None:
     async with Sandbox.run(defaults=gateway_sandbox) as sandbox:
         await sandbox
-        process = sandbox.exec(["sleep", "30"], stdin=True, timeout_seconds=1)
+        process = sandbox.exec(
+            ["sh", "-c", "printf x && exec sleep 30"], stdin=True, timeout_seconds=3
+        )
+        # A timeout waiting for stdin readiness must not satisfy the deadline check.
+        assert await asyncio.wait_for(anext(process.stdout), timeout=8) == "x"
         with pytest.raises(SandboxTimeoutError):
             await asyncio.wait_for(process, timeout=12)
         assert process.stdin is not None

@@ -41,8 +41,14 @@ def test_mounted_file_and_security_context(sandbox_defaults: SandboxDefaults) ->
 
 
 def test_missing_template_reports_reason(sandbox_defaults: SandboxDefaults) -> None:
+    runners = sandbox_defaults.runner_ids
     with pytest.raises(SandboxNotFoundError) as exc:
-        with Sandbox.run_from_template(str(uuid4()), defaults=sandbox_defaults) as sandbox:
+        with Sandbox.run_from_template(
+            str(uuid4()),
+            defaults=sandbox_defaults,
+            runner_ids=list(runners) if runners else None,
+            max_lifetime_seconds=sandbox_defaults.max_lifetime_seconds,
+        ) as sandbox:
             sandbox.wait()
     assert exc.value.reason == "CWSANDBOX_SANDBOX_TEMPLATE_NOT_FOUND"
 
@@ -52,16 +58,22 @@ def test_template_container_override(sandbox_defaults: SandboxDefaults) -> None:
     if not template_id:
         pytest.skip("no test template configured")
     tag = f"template-{uuid4().hex[:12]}"
+    # Templates inherit placement and lifetime from the template unless overridden.
+    runners = sandbox_defaults.runner_ids
     with Sandbox.run_from_template(
         template_id,
         "infinity",
         command="sleep",
         container_image="python:3.11",
         defaults=sandbox_defaults,
+        runner_ids=list(runners) if runners else None,
+        max_lifetime_seconds=sandbox_defaults.max_lifetime_seconds,
         environment_variables={"TEMPLATE_MARKER": tag},
         tags=[tag],
     ) as sandbox:
         assert sandbox.exec(["printenv", "TEMPLATE_MARKER"]).result().stdout.strip() == tag
+        if runners:
+            assert sandbox.runner_id in runners
         listed = Sandbox.list(tags=[tag]).result()
         assert [entry.sandbox_id for entry in listed] == [sandbox.sandbox_id]
 

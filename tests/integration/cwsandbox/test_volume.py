@@ -73,6 +73,7 @@ def managed_volume() -> Iterator[Volume]:
 
 def test_managed_volume_lifecycle(managed_volume: Volume) -> None:
     volume = managed_volume
+    volume_id = volume.volume_id
     assert volume.state == VolumeState.READY
     assert volume.locality == VolumeLocality.GLOBAL
     assert volume.managed is not None and volume.pvc is None
@@ -86,8 +87,13 @@ def test_managed_volume_lifecycle(managed_volume: Volume) -> None:
     volume.wait_until_ready(timeout=60).result()
     ready = Volume.list(states=[VolumeState.READY]).result()
     assert [v.description for v in ready if v.volume_id == volume.volume_id] == ["updated"]
-    deleting = volume.delete().result()
-    assert deleting.state == VolumeState.DELETING
+    volume.delete().result()
+    # A successful retry can return the original handle after deletion finished.
+    try:
+        current = Volume.get(volume_id).result()
+    except VolumeNotFoundError:
+        return
+    assert current.state == VolumeState.DELETING
 
 
 def test_managed_volume_persists_across_sandboxes(
@@ -156,5 +162,7 @@ def test_register_read_only_pvc(
         defaults = sandbox_defaults.with_overrides(runner_ids=(runner,))
         with Sandbox.run(defaults=defaults, volumes=[mount]) as sandbox:
             assert sandbox.exec(["mountpoint", "-q", "/data"]).result().returncode == 0
+            check = "import os; print(bool(os.statvfs('/data').f_flag & os.ST_RDONLY))"
+            assert sandbox.exec(["python", "-c", check]).result().stdout.strip() == "True"
     finally:
         volume.delete(allow_missing=True).result()
