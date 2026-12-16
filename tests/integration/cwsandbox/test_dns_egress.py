@@ -22,6 +22,9 @@ from cwsandbox._error_info import (
     CWSANDBOX_PLACEMENT_CONSTRAINT_UNSATISFIED,
 )
 from cwsandbox.exceptions import SandboxError, SandboxValidationError
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 _SKIP_PLACEMENT_REASONS = frozenset(
     {

@@ -44,7 +44,10 @@ from cwsandbox._proto import sandbox_pb2 as streaming_pb2
 from cwsandbox._proto import sandbox_pb2_grpc as streaming_pb2_grpc
 from cwsandbox._sandbox import SandboxStatus
 from cwsandbox.exceptions import SandboxError, SandboxResourceExhaustedError
+from tests.integration.conftest import retry_on_disconnect
 from tests.integration.cwsandbox.conftest import _SESSION_TAG
+
+pytestmark = retry_on_disconnect
 
 
 def test_sandbox_lifecycle(sandbox_defaults: SandboxDefaults) -> None:
@@ -2006,6 +2009,7 @@ def test_log_resume_with_unknown_session_id_returns_in_band_reject(
             pass
 
 
+@pytest.mark.flaky(reruns=0)  # The disconnect is part of the test.
 def test_stream_logs_reconnects_with_timestamps(
     sandbox_defaults: SandboxDefaults,
 ) -> None:
@@ -2130,6 +2134,7 @@ def test_stream_logs_resumes_from_saved_cursor(sandbox_defaults: SandboxDefaults
             pass
 
 
+@pytest.mark.flaky(reruns=0)  # The disconnect is part of the test.
 def test_stream_logs_reconnects_after_transient_disconnect(
     sandbox_defaults: SandboxDefaults,
 ) -> None:

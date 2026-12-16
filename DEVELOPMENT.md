@@ -124,6 +124,10 @@ uv run pytest tests/integration/ -n auto -v     # Parallel
 
 Or with `mise`: `mise run test:e2e` or `mise run test:e2e:parallel`
 
+Use `@retry_on_disconnect` only on tests that can safely repeat even if the previous command ran. When the SDK reports a connection reset, closed socket, or broken pipe without a server error reason, pytest reruns the whole test with fresh function-scoped fixtures. It waits 1 second before the first retry and 2 seconds before the second. Tests that deliberately disconnect or modify shared resources should run once.
+
+Use `-rR` to see retry results locally. GitHub Actions lists tests that recovered and the passing attempt in the job summary.
+
 ### Coverage
 
 ```bash

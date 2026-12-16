@@ -17,6 +17,9 @@ import pytest
 
 from cwsandbox import Container, Sandbox, SandboxDefaults
 from cwsandbox.exceptions import SandboxError, SandboxFileError
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 _DEST = "/tmp/upload-dest"
 _BIG = 50 * 1024 * 1024

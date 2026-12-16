@@ -26,6 +26,9 @@ from cwsandbox import (
 )
 from cwsandbox._sandbox import SandboxStatus
 from cwsandbox.exceptions import SandboxError, SandboxFileError, SnapshotNotSupportedError
+from tests.integration.conftest import retry_on_disconnect
+
+pytestmark = retry_on_disconnect
 
 _IMAGE = "python:3.11"
 _REDIS_IMAGE = "redis:7"
