@@ -24,6 +24,7 @@ from contextlib import contextmanager
 import pytest
 
 from cwsandbox import (
+    AuthHeaders,
     FileSystemSnapshot,
     FileSystemSnapshotOptions,
     FileSystemSnapshotStatus,
@@ -215,6 +216,54 @@ def test_list_get_delete_snapshot(fss_defaults: SandboxDefaults) -> None:
         # After deletion, get raises SnapshotNotFoundError.
         with pytest.raises(SnapshotNotFoundError):
             Sandbox.get_snapshot(snapshot_id).result()
+
+
+def test_snapshot_visibility_for_another_user(
+    fss_defaults: SandboxDefaults, request: pytest.FixtureRequest
+) -> None:
+    """Another non-admin user in the same organization can only restore the shared snapshot."""
+    if not os.getenv("CWSANDBOX_TEST_PEER_API_KEY"):
+        pytest.skip("no second user configured for snapshot isolation")
+    peer = fss_defaults.with_overrides(
+        auth=AuthHeaders(
+            headers={"Authorization": f"Bearer {os.environ['CWSANDBOX_TEST_PEER_API_KEY']}"},
+            strategy="api_key",
+        )
+    )
+
+    def register_cleanup(snapshot_id: str) -> None:
+        request.addfinalizer(lambda: Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result())
+
+    with (
+        skip_if_fss_unsupported(),
+        Sandbox.run(defaults=fss_defaults, file_system_snapshot=_fss_options()) as source,
+    ):
+        source.write_file(f"{MOUNT_PATH}/marker", b"shared content").result()
+        assert source.sandbox_id
+        ids = {}
+        for scope in (ResourceScope.TENANT_ORG, ResourceScope.USER):
+            record = source.create_snapshot(scope=scope, wait_for_ready=False).result()
+            assert record.source_sandbox_id == source.sandbox_id
+            snapshot_id = record.file_system_snapshot_id
+            register_cleanup(snapshot_id)
+            settled = _wait_until_settled(snapshot_id)
+            assert settled.status == FileSystemSnapshotStatus.READY
+            assert settled.scope == scope
+            ids[scope] = snapshot_id
+
+    visible = Sandbox.list_snapshots(source_sandbox_id=source.sandbox_id, auth=peer.auth).result()
+    assert {item.file_system_snapshot_id for item in visible} == {ids[ResourceScope.TENANT_ORG]}
+    with Sandbox.run(
+        defaults=peer,
+        file_system_snapshot=_fss_options(file_system_snapshot_id=ids[ResourceScope.TENANT_ORG]),
+    ) as restored:
+        assert restored.read_file(f"{MOUNT_PATH}/marker").result() == b"shared content"
+    with pytest.raises(SnapshotNotFoundError):
+        with Sandbox.run(
+            defaults=peer,
+            file_system_snapshot=_fss_options(file_system_snapshot_id=ids[ResourceScope.USER]),
+        ) as denied:
+            denied.wait()
 
 
 async def _raw_list_snapshot_sources(source_sandbox_id: str) -> list[tuple[str, str]]:

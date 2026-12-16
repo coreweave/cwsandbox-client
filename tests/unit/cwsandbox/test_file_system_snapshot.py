@@ -652,7 +652,6 @@ class TestSnapshotOnStopConflict:
         sandbox = Sandbox(command="sleep", args=["infinity"])
         sandbox._sandbox_id = "sb-1"
         sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
-        sandbox._file_system_snapshot_id = None
         with pytest.raises(SnapshotOnStopConflictError, match="already stopped"):
             sandbox.stop(snapshot_on_stop=True).result()
 
@@ -706,7 +705,7 @@ class TestSnapshotOnStopConflict:
                 file_system_snapshot_id="fss-failed", state=sandbox_pb2.SNAPSHOT_STATE_FAILED
             )
         )
-        with pytest.raises(SandboxSnapshotError):
+        with pytest.raises(SandboxSnapshotError) as initial:
             await sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
 
         started = asyncio.Event()
@@ -715,6 +714,7 @@ class TestSnapshotOnStopConflict:
         async def observe() -> None:
             started.set()
             await release.wait()
+            sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
 
         with patch.object(sandbox, "_await_terminal_after_stop", side_effect=observe):
             cleanup = asyncio.create_task(sandbox._stop_async())
@@ -730,7 +730,15 @@ class TestSnapshotOnStopConflict:
             finally:
                 release.set()
                 await cleanup
+        with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):
+            await sandbox._stop_async(snapshot_on_stop=True)
+        with pytest.raises(SandboxSnapshotError) as retry:
+            await sandbox._stop_async(snapshot_on_stop=True, snapshot_scope=ResourceScope.USER)
+        assert str(retry.value) == str(initial.value)
+        assert retry.value.file_system_snapshot_id == "fss-failed"
+        assert sandbox.file_system_snapshot_id == "fss-failed"
         stub.DeleteSandbox.assert_awaited_once()
+        stub.GetFileSystemSnapshot.assert_awaited_once()
 
     def test_idempotent_when_snapshot_already_captured(self) -> None:
         # A prior snapshot-on-stop already produced an ID; a repeat request is
@@ -739,8 +747,9 @@ class TestSnapshotOnStopConflict:
         sandbox = Sandbox(command="sleep", args=["infinity"])
         sandbox._sandbox_id = "sb-1"
         sandbox._state = _Terminal(sandbox_id="sb-1", status=SandboxStatus.COMPLETED)
-        sandbox._file_system_snapshot_id = "fss-prior"
-        sandbox._file_system_snapshot_scope = ResourceScope.TENANT_ORG
+        sandbox._stop_snapshots = sandbox_module._StopSnapshots(
+            ("fss-prior",), ResourceScope.TENANT_ORG
+        )
         sandbox.stop(snapshot_on_stop=True).result()
         sandbox.stop(snapshot_on_stop=True, snapshot_scope="tenant_org").result()
         with pytest.raises(SnapshotOnStopConflictError, match="different snapshot scope"):

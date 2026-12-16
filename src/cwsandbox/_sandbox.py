@@ -741,11 +741,22 @@ async def _create_snapshot_via_stub(
     if not wait_for_ready:
         return created
 
-    return await _wait_for_snapshot_via_stub(
+    settled = await _wait_for_snapshot_via_stub(
         stub,
         created.file_system_snapshot_id,
         auth_metadata=auth_metadata,
         timeout=timeout,
+    )
+    if settled.status == FileSystemSnapshotStatus.FAILED:
+        raise _snapshot_failure(settled)
+    return settled
+
+
+def _snapshot_failure(snapshot: FileSystemSnapshot) -> SandboxSnapshotError:
+    reason = snapshot.status_reason or "unknown error"
+    return SandboxSnapshotError(
+        f"Snapshot {snapshot.file_system_snapshot_id} failed: {reason}",
+        file_system_snapshot_id=snapshot.file_system_snapshot_id,
     )
 
 
@@ -756,7 +767,7 @@ async def _wait_for_snapshot_via_stub(
     auth_metadata: tuple[tuple[str, str], ...],
     timeout: float,
 ) -> FileSystemSnapshot:
-    """Poll an existing snapshot until READY or FAILED; return the READY record."""
+    """Return the terminal snapshot record so callers can retain a confirmed failure."""
     deadline = time.monotonic() + max(0.0, timeout)
     interval = DEFAULT_POLL_INTERVAL_SECONDS
     while True:
@@ -781,13 +792,8 @@ async def _wait_for_snapshot_via_stub(
             budget_seconds=min(remaining, DEFAULT_FSS_RETRY_BUDGET_SECONDS),
             operation="Wait for file-system snapshot",
         )
-        if snap.status == FileSystemSnapshotStatus.READY:
+        if snap.status in (FileSystemSnapshotStatus.READY, FileSystemSnapshotStatus.FAILED):
             return snap
-        if snap.status == FileSystemSnapshotStatus.FAILED:
-            raise SandboxSnapshotError(
-                f"Snapshot {snapshot_id} failed: {snap.status_reason or 'unknown error'}",
-                file_system_snapshot_id=snapshot_id,
-            )
         await asyncio.sleep(interval)
         interval = min(interval * DEFAULT_POLL_BACKOFF_FACTOR, DEFAULT_MAX_POLL_INTERVAL_SECONDS)
 
@@ -2022,6 +2028,15 @@ class _Terminal:
 _LifecycleState = _NotStarted | _Starting | _Running | _Stopping | _Terminal
 
 
+@dataclass(frozen=True)
+class _StopSnapshots:
+    """Archives accepted by the server, independent of later cleanup stops."""
+
+    ids: tuple[str, ...]
+    scope: ResourceScope | None
+    failed: FileSystemSnapshot | None = None
+
+
 class _SandboxInfoLike(Protocol):
     """Structural type for protobuf sandbox info responses.
 
@@ -2492,7 +2507,6 @@ class Sandbox:
         self._accepted_create_request_bytes: bytes | None = None
         self._accepted_create_rpc: str | None = None
         self._dns_egress_names: tuple[str, ...] = ()
-        self._file_system_snapshot_ids: tuple[str, ...] = ()
         self._spec_containers: tuple[Container, ...] = ()
         self._container_statuses: tuple[ContainerStatus, ...] = ()
         self._status_reason: str | None = None
@@ -2672,10 +2686,7 @@ class Sandbox:
         self._resource_limits: dict[str, str] | None = None
         self._resource_requests: dict[str, str] | None = None
         self._resource_gpu: dict[str, Any] | None = None
-        # Snapshot ID produced by stop(snapshot_on_stop=True), set when the
-        # Stop response reports it. None until then.
-        self._file_system_snapshot_id: str | None = None
-        self._file_system_snapshot_scope: ResourceScope | None = None
+        self._stop_snapshots: _StopSnapshots | None = None
 
         # Execution statistics for metrics (protected by _exec_stats_lock)
         self._exec_stats_lock = threading.Lock()
@@ -3252,9 +3263,7 @@ class Sandbox:
         sandbox._accepted_create_request_bytes = None
         sandbox._accepted_create_rpc = None
         sandbox._dns_egress_names = ()
-        sandbox._file_system_snapshot_id = None
-        sandbox._file_system_snapshot_scope = None
-        sandbox._file_system_snapshot_ids = ()
+        sandbox._stop_snapshots = None
         sandbox._spec_containers = ()
         sandbox._container_statuses = ()
         sandbox._status_reason = None
@@ -4811,7 +4820,7 @@ class Sandbox:
         none). Use ``snapshot()`` for mid-life snapshots, which return the record
         directly.
         """
-        return self._file_system_snapshot_id
+        return self._stop_snapshots.ids[0] if self._stop_snapshots is not None else None
 
     @property
     def exec_stats(self) -> dict[str, int]:
@@ -7285,11 +7294,9 @@ class Sandbox:
                     ) from e
 
                 # Capture snapshot IDs produced by snapshot-on-delete, if any.
-                snapshot_ids = list(getattr(response, "file_system_snapshot_ids", ()) or ())
+                snapshot_ids = tuple(getattr(response, "file_system_snapshot_ids", ()) or ())
                 if snapshot_ids:
-                    self._file_system_snapshot_id = snapshot_ids[0]
-                    self._file_system_snapshot_scope = self._stop_snapshot_scope
-                    self._file_system_snapshot_ids = tuple(snapshot_ids)
+                    self._stop_snapshots = _StopSnapshots(snapshot_ids, self._stop_snapshot_scope)
 
                 response_has_sandbox = hasattr(response, "HasField") and response.HasField(
                     "sandbox"
@@ -7331,14 +7338,17 @@ class Sandbox:
                 self._stop_owned = True
                 sent_rpc = True
                 logger.info("Sandbox %s stop accepted, draining", sandbox_id)
-                if snapshot_ids and wait_for_ready:
-                    for snapshot_id in snapshot_ids:
-                        await _wait_for_snapshot_via_stub(
+                if self._stop_snapshots is not None and wait_for_ready:
+                    for snapshot_id in self._stop_snapshots.ids:
+                        settled = await _wait_for_snapshot_via_stub(
                             self._stub,
                             snapshot_id,
                             auth_metadata=self._auth_metadata,
                             timeout=DEFAULT_FSS_STOP_TIMEOUT_SECONDS,
                         )
+                        if settled.status == FileSystemSnapshotStatus.FAILED:
+                            self._stop_snapshots = replace(self._stop_snapshots, failed=settled)
+                            raise _snapshot_failure(settled)
 
         # Cancel the running poll only when we sent the Stop RPC.
         # In the observe-only path (_is_stopping), the poll already
@@ -7379,13 +7389,15 @@ class Sandbox:
         if self._is_done:
             if self._is_cancelled:
                 return
-            if self._file_system_snapshot_id is None:
+            if self._stop_snapshots is None:
                 raise SnapshotOnStopConflictError(
                     "Cannot snapshot on stop: sandbox has already stopped."
                 )
-            # A plain cleanup may have observed termination after the archive
-            # was accepted. Only the scope saved with the ID applies here.
-            existing_scope = self._file_system_snapshot_scope
+            # Cleanup can finish after an archive fails. Termination alone
+            # says nothing about the outcome of that archive.
+            existing_scope = self._stop_snapshots.scope
+            if existing_scope == scope and self._stop_snapshots.failed is not None:
+                raise _snapshot_failure(self._stop_snapshots.failed)
         elif self._stop_task is not None and not self._stop_task.done():
             if self._stop_snapshot_scope is None:
                 raise SnapshotOnStopConflictError(
