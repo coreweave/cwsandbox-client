@@ -121,8 +121,10 @@ answer a ping even when the command has stalled. Use an exec timeout to
 bound how long the command can take.
 
 If `exec()` raises `SandboxStreamInterruptedError`, the command may have run.
-Check its effects before repeating it. Existing `SandboxExecutionError`
-handlers also catch this exception.
+Check its effects before repeating it. A direct exec that has submitted
+the command only retries an explicit shard retirement rejection before
+the first response. Existing `SandboxExecutionError` handlers also catch
+this exception.
 
 When plain `stop()` loses its reply to a connection failure, the SDK checks
 the sandbox status before retrying. If shutdown has started, it waits for

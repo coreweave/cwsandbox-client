@@ -5132,14 +5132,9 @@ class Sandbox:
             self.start().result()
         return self
 
-    async def _cleanup_channels_async(self) -> None:
-        """Close gRPC channels and deregister from session.
-
-        Used by context managers when the sandbox already reached a terminal
-        state (via polling) so stop() is unnecessary but local resources still
-        need to be released.
-        """
-        if self._session is not None:
+    async def _cleanup_channels_async(self, *, deregister: bool = True) -> None:
+        """Close channels after a stop or context exit, retaining unowned sandboxes."""
+        if deregister and self._session is not None:
             self._session._deregister_sandbox(self)
         await self._close_channels_async()
 
@@ -7030,19 +7025,14 @@ class Sandbox:
                 )
             raise SandboxTimeoutError(f"Timed out waiting for sandbox {sandbox_id}") from None
         except asyncio.CancelledError:
-            if self._stop_owned:
-                raise SandboxNotRunningError(f"Sandbox {sandbox_id} has been stopped") from None
-            if (
-                isinstance(self._state, _Terminal)
-                and self._state.status == SandboxStatus.TERMINATED
-            ):
-                # missing_ok stop can cancel an in-flight waiter before
-                # _stop_owned is set.  Route through the normal terminal
-                # policy gate so raise_on_termination=False suppresses the
-                # error as callers expect.
+            # Stop can establish a terminal result while this shared poll
+            # sleeps. Apply each waiter's own policy to that result.
+            if task.cancelled() and isinstance(self._state, _Terminal):
                 return self._raise_or_return_for_terminal(
                     self._state, raise_on_termination=raise_on_termination
                 )
+            if self._stop_owned:
+                raise SandboxNotRunningError(f"Sandbox {sandbox_id} has been stopped") from None
             raise
 
         assert isinstance(self._state, _Terminal)
@@ -7319,8 +7309,6 @@ class Sandbox:
                 # stop retries transient UNAVAILABLE; a snapshot-on-stop never
                 # does (replaying it could archive twice or lose the IDs).
                 stub = self._stub
-                # Count recovery reads here as well. A NOT_FOUND after a lost
-                # reply has the same meaning on Get as on a repeated Delete.
                 attempts = 0
 
                 async def _attempt(rpc_timeout: float) -> Any:
@@ -7332,17 +7320,40 @@ class Sandbox:
                         metadata=self._auth_metadata,
                     )
 
+                def _finish_terminal_stop() -> None:
+                    # Both a confirmed exit and accepted absence finish this
+                    # stop. Only synthesize TERMINATED if no poll saw an exit.
+                    self._stop_owned = True
+                    if not self._is_done:
+                        self._state = _Terminal(
+                            sandbox_id=sandbox_id,
+                            status=SandboxStatus.TERMINATED,
+                            runner_id=(prev.runner_id if isinstance(prev, (_Running,)) else None),
+                            runner_group_id=(
+                                prev.runner_group_id if isinstance(prev, (_Running,)) else None
+                            ),
+                            started_at=(prev.started_at if isinstance(prev, (_Running,)) else None),
+                        )
+                    if self._complete_task is not None and not self._complete_task.done():
+                        self._complete_task.cancel()
+                    if self._running_task is not None and not self._running_task.done():
+                        self._running_task.cancel()
+
                 async def _reconcile(remaining: float) -> sandbox_pb2.DeleteSandboxResponse | None:
                     # A broken socket can lose the reply after the delete committed.
                     # Retry only if a fresh read confirms an active sandbox.
-                    nonlocal attempts
-                    attempts += 1
-                    observed = await stub.GetSandbox(
-                        sandbox_pb2.GetSandboxRequest(sandbox_id=sandbox_id),
-                        timeout=min(self._poll_rpc_timeout_seconds, remaining),
-                        metadata=self._auth_metadata,
-                    )
-                    info = _as_sandbox_view(observed, sandbox_id=sandbox_id)
+                    if self._is_done:
+                        return sandbox_pb2.DeleteSandboxResponse()
+                    try:
+                        info = await self._get_sandbox_once(
+                            rpc_timeout=min(self._poll_rpc_timeout_seconds, remaining)
+                        )
+                    except SandboxNotFoundError:
+                        # A missing read is not a second delete. A concurrent
+                        # poll may already have the authoritative exit.
+                        if self._is_done or missing_ok:
+                            return sandbox_pb2.DeleteSandboxResponse()
+                        raise
                     state = SandboxStatus.from_proto(info.sandbox_status)
                     if state == SandboxStatus.UNSPECIFIED:
                         raise SandboxProtocolError(
@@ -7350,8 +7361,9 @@ class Sandbox:
                         )
                     if state in _TERMINAL_STATUSES:
                         self._state = self._apply_sandbox_info(info)
+                        self._status_updated_at = datetime.now(UTC)
                     if self._is_done or self._is_stopping or state == SandboxStatus.TERMINATING:
-                        return sandbox_pb2.DeleteSandboxResponse(sandbox=observed)
+                        return sandbox_pb2.DeleteSandboxResponse(sandbox=info._sandbox)
                     return None
 
                 try:
@@ -7361,8 +7373,7 @@ class Sandbox:
                         reconcile=None if snapshot_on_stop else _reconcile,
                         operation="Stop sandbox",
                         enabled=not snapshot_on_stop,
-                        # A joiner cancelled during backoff closes the channel
-                        # and clears _stub; don't send the retry on it.
+                        # Never retry on a channel replaced during backoff.
                         still_valid=lambda: self._stub is stub,
                     )
                 except grpc.RpcError as e:
@@ -7384,18 +7395,7 @@ class Sandbox:
                             missing_ok,
                             attempts,
                         )
-                        self._state = _Terminal(
-                            sandbox_id=sandbox_id,
-                            status=SandboxStatus.TERMINATED,
-                            runner_id=(prev.runner_id if isinstance(prev, (_Running,)) else None),
-                            runner_group_id=(
-                                prev.runner_group_id if isinstance(prev, (_Running,)) else None
-                            ),
-                            started_at=(prev.started_at if isinstance(prev, (_Running,)) else None),
-                        )
-                        if self._complete_task is not None and not self._complete_task.done():
-                            self._complete_task.cancel()
-                            self._complete_task = None
+                        _finish_terminal_stop()
                         return
                     if (
                         snapshot_on_stop
@@ -7414,6 +7414,13 @@ class Sandbox:
                         e, sandbox_id=sandbox_id, operation="Stop sandbox"
                     ) from e
 
+                # A recovery read or concurrent poll can confirm an exit
+                # while the stop is pending. Wake shared waiters before
+                # closing their channel, keeping that terminal state intact.
+                if not snapshot_on_stop and self._is_done:
+                    _finish_terminal_stop()
+                    return
+
                 # Capture snapshot IDs produced by snapshot-on-delete, if any.
                 snapshot_ids = tuple(getattr(response, "file_system_snapshot_ids", ()) or ())
                 if snapshot_ids:
@@ -7430,29 +7437,13 @@ class Sandbox:
                             "Cannot snapshot on stop: sandbox was not found.",
                             file_system_snapshot_id=None,
                         )
-                    self._state = _Terminal(
-                        sandbox_id=sandbox_id,
-                        status=SandboxStatus.TERMINATED,
-                        runner_id=(prev.runner_id if isinstance(prev, (_Running,)) else None),
-                        runner_group_id=(
-                            prev.runner_group_id if isinstance(prev, (_Running,)) else None
-                        ),
-                        started_at=(prev.started_at if isinstance(prev, (_Running,)) else None),
-                    )
-                    self._stop_owned = True
-                    if self._complete_task is not None and not self._complete_task.done():
-                        self._complete_task.cancel()
-                        self._complete_task = None
+                    _finish_terminal_stop()
                     logger.debug(
                         "Sandbox %s already absent during stop (missing_ok=True)",
                         sandbox_id,
                     )
                     return
 
-                # A plain stop's status read or concurrent poll may have observed exit.
-                if not snapshot_on_stop and self._is_done:
-                    self._stop_owned = True
-                    return
                 self._state = _Stopping(
                     sandbox_id=sandbox_id,
                     runner_id=(prev.runner_id if isinstance(prev, (_Running,)) else None),
@@ -7561,9 +7552,7 @@ class Sandbox:
                     request_id=request_id,
                 )
             finally:
-                if self._stop_owned and self._session is not None:
-                    self._session._deregister_sandbox(self)
-                await self._close_channels_async()
+                await self._cleanup_channels_async(deregister=self._stop_owned)
 
         async with self._stop_lock:
             effective_scope = (
@@ -7593,8 +7582,6 @@ class Sandbox:
                 if missing_ok:
                     return
                 raise
-            except asyncio.CancelledError:
-                return
 
         # A previous wait may have timed out, or the caller that started
         # this stop may have opted out of waiting for the archives.
@@ -7635,8 +7622,9 @@ class Sandbox:
         ``SnapshotOnStopConflictError`` instead of silently completing without
         an archive. Plain stops always coalesce.
 
-        The sandbox is deregistered from its session regardless of whether
-        the stop was successful, since the sandbox is no longer usable.
+        Cancelling one caller leaves the shared stop running. The shared
+        task closes its channels and deregisters the sandbox from its
+        session when this client owns the stop.
 
         Args:
             snapshot_on_stop: If True, capture a file-system snapshot (FSS) of
@@ -8663,7 +8651,9 @@ class Sandbox:
         ready_event = asyncio.Event()
         # Capture exceptions from request_generator (gRPC swallows them otherwise)
         request_error: Exception | None = None
-        # Track exec start time for ready latency measurement (only used when stdin enabled)
+        # Once grpcio takes the init, a lost first reply cannot prove the
+        # command never ran. Only an explicit pre-execution rejection can.
+        init_submitted = False
         exec_start_time = time.monotonic()
 
         async def request_generator() -> AsyncIterator[sandbox_pb2.ExecStreamRequest]:
@@ -8673,12 +8663,13 @@ class Sandbox:
             The generator naturally completes when all messages are sent,
             which signals gRPC to half-close the send direction.
             """
-            # Yield init message first
+            nonlocal init_submitted
             init_msg = sandbox_pb2.ExecStreamInit(
                 sandbox_id=sandbox_id,
                 command=rpc_command,
             )
             _set_request_container(init_msg, container)
+            init_submitted = True
             yield sandbox_pb2.ExecStreamRequest(init=init_msg)
 
             # If stdin is enabled, wait for ready signal before sending data
@@ -8778,6 +8769,18 @@ class Sandbox:
                         operation="Execute command",
                         exec_stream=True,
                     )
+                    if (
+                        prepared.is_direct
+                        and init_submitted
+                        and _is_retryable_transient_error(error)
+                        and not _is_runner_shard_retiring_error(e)
+                    ):
+                        error = SandboxStreamInterruptedError(
+                            f"{error}. The command outcome is unknown.",
+                            reason=error.reason,
+                            metadata=error.metadata,
+                            retry_delay=error.retry_delay,
+                        )
                     error.__cause__ = e
                     await response_queue.put(error)
             except Exception as e:
@@ -8873,8 +8876,8 @@ class Sandbox:
                     await queue.put(tail)
 
         if retry_error is not None:
-            # A transient rejection before the runner emitted any frame is safe
-            # to replay. Drop the direct lease so the next preparation resolves
+            # The init was never submitted or the shard rejected it before
+            # execution. Drop the direct lease so the next preparation resolves
             # the sandbox's current endpoint instead of reusing a stale channel.
             await prepared.discard()
             await prepared.release(discard=True)

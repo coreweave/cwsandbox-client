@@ -7,10 +7,12 @@
 import asyncio
 import time
 from contextlib import suppress
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
 import pytest
+from google.rpc import error_details_pb2, status_pb2
 
 from cwsandbox import Sandbox, SandboxStreamInterruptedError
 from cwsandbox._proto import sandbox_pb2
@@ -144,6 +146,42 @@ async def test_internal_error_before_deadline_is_not_a_timeout(binary):
     assert excinfo.value.__cause__ is internal
     assert "Internal error from Core" in str(excinfo.value)
     prepared.stub.StreamExec.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "details", ["ping timeout", "keepalive watchdog timeout", "Socket closed", "runner unavailable"]
+)
+async def test_direct_exec_lost_first_reply_never_replays_submitted_command(details):
+    sandbox, prepared, _ = sandbox_with_transport(unavailable=True)
+    received = []
+    trailers = ()
+    delay = None
+    if details == "runner unavailable":
+        status = status_pb2.Status(code=grpc.StatusCode.UNAVAILABLE.value[0], message=details)
+        hint = error_details_pb2.RetryInfo()
+        delay = timedelta(seconds=3)
+        hint.retry_delay.FromTimedelta(delay)
+        status.details.add().Pack(hint)
+        trailers = (("grpc-status-details-bin", status.SerializeToString()),)
+
+    def stream(*, request_iterator, timeout, **kwargs):
+        class LostReply(DeadlineCall):
+            async def responses(self):
+                received.append((await anext(request_iterator)).init.command[0])
+                raise grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, (), trailers, details)
+                yield
+
+        return LostReply(timeout)
+
+    prepared.stub.StreamExec.side_effect = stream
+    with pytest.raises(SandboxStreamInterruptedError) as error:
+        await sandbox._exec_streaming_async(
+            ["charge"], asyncio.Queue(), asyncio.Queue(), timeout_seconds=260
+        )
+    assert isinstance(error.value.__cause__, grpc.aio.AioRpcError)
+    assert received == ["charge"]
+    assert error.value.retry_delay == delay
 
 
 @pytest.mark.parametrize("code", ["RUNNER_DRAINING", "RUNNER_UNAVAILABLE", "STREAM_INTERRUPTED"])
