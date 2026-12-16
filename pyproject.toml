@@ -76,7 +76,6 @@ python_files = ["test_*.py", "*_test.py"]
 python_functions = ["test_*"]
 addopts = [
     "--strict-config",
-    "--showlocals",
 ]
 asyncio_mode = "auto"
 env_files = [".env"]

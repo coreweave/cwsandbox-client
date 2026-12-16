@@ -1476,22 +1476,23 @@ def test_sandbox_exec_stdin_write_to_exited_process(
 
 
 def test_sandbox_exec_stdin_timeout(sandbox_defaults: SandboxDefaults) -> None:
-    """Test timeout while stdin is still open.
-
-    Process blocks waiting for stdin but the operation times out before
-    we can close it. Verifies timeout handling works with stdin streaming.
-    """
+    """A timeout on the caller's wait leaves the command and its stdin usable."""
     from concurrent.futures import TimeoutError as FuturesTimeoutError
 
     with Sandbox.run("sleep", "infinity", defaults=sandbox_defaults) as sandbox:
-        # cat blocks waiting for stdin - we don't close it
-        process = sandbox.exec(["cat"], stdin=True, timeout_seconds=2.0)
+        sandbox.wait()
+        # Keep the command deadline well beyond the local wait. The independent
+        # command-deadline case is covered in test_data_plane.py.
+        process = sandbox.exec(["cat"], stdin=True, timeout_seconds=30)
         assert process.stdin is not None
-
-        # Don't write anything or close stdin - let it timeout
-        # The exec should timeout waiting for the process to complete
         with pytest.raises(FuturesTimeoutError):
-            process.result(timeout=3.0)
+            process.result(timeout=0.1)
+
+        process.stdin.writeline("after timeout").result(timeout=10)
+        process.stdin.close().result(timeout=10)
+        result = process.result(timeout=15)
+        assert result.returncode == 0
+        assert result.stdout == "after timeout\n"
 
 
 async def test_sandbox_exec_stdin_async(sandbox_defaults: SandboxDefaults) -> None:

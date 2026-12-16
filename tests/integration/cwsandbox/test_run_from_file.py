@@ -12,6 +12,7 @@ engine mode. Set CWSANDBOX_BASE_URL and CWSANDBOX_API_KEY before running.
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 from cwsandbox import ResourceOptions, Sandbox, SandboxControl, SandboxDefaults
 from cwsandbox._sandbox import SandboxStatus
@@ -117,3 +118,39 @@ def test_run_from_file_container_engine(sandbox_defaults: SandboxDefaults) -> No
         ).result()
         assert evidence.returncode == 0, evidence.stderr or evidence.stdout
         assert evidence.stdout.strip() == "ready"
+
+
+def test_compose_image_override_and_request_replay(sandbox_defaults: SandboxDefaults) -> None:
+    """Repeating a Compose create returns the original workload with the override applied."""
+    request_id = str(uuid4())
+    marker = f"compose-{uuid4().hex[:12]}"
+    compose = b"""
+services:
+  main:
+    image: alpine:3.20
+    command: ["sleep", "3600"]
+"""
+
+    def create() -> Sandbox:
+        return Sandbox.run_from_file(
+            compose,
+            defaults=sandbox_defaults,
+            default_resources=_RESOURCES,
+            request_id=request_id,
+            primary_service="main",
+            display_name=marker,
+            tags=[marker],
+            image_overrides={"main": "python:3.11"},
+        )
+
+    with create() as first:
+        first.wait()
+        assert first.sandbox_id
+        assert first.display_name == marker
+        assert first.exec(["python", "-c", "print(42)"]).result().stdout.strip() == "42"
+        with create() as replay:
+            replay.wait()
+            assert replay.sandbox_id == first.sandbox_id
+            assert replay.display_name == marker
+            listed = Sandbox.list(tags=[marker]).result()
+            assert [entry.sandbox_id for entry in listed] == [first.sandbox_id]

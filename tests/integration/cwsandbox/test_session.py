@@ -8,9 +8,12 @@ These tests require a running CWSandbox backend.
 Set CWSANDBOX_BASE_URL and CWSANDBOX_API_KEY environment variables before running.
 """
 
+from datetime import timedelta
+from uuid import uuid4
+
 import pytest
 
-from cwsandbox import Sandbox, SandboxDefaults
+from cwsandbox import Sandbox, SandboxDefaults, results, wait
 
 GLOBAL_CONSTANT = 42
 
@@ -265,3 +268,40 @@ def test_session_list_terminal_status_filter(sandbox_defaults: SandboxDefaults) 
             time.sleep(1)
 
         assert found, f"Sandbox {sandbox_id} not found with status='completed' filter via session"
+
+
+def test_reconnect_then_adopt(sandbox_defaults: SandboxDefaults) -> None:
+    """Only adoption transfers cleanup responsibility to the session."""
+    tag = f"adopt-{uuid4().hex[:12]}"
+    with Sandbox.run(defaults=sandbox_defaults, tags=[tag]) as source:
+        source.wait()
+        assert source.sandbox_id
+        with Sandbox.session(sandbox_defaults) as session:
+            reconnected = session.from_id(source.sandbox_id, adopt=False).result()
+            assert session.sandbox_count == 0
+            assert reconnected.created_at is not None
+            assert reconnected.created_at.utcoffset() == timedelta(0)
+            listed = Sandbox.list(tags=[tag]).result()
+            assert [item.sandbox_id for item in listed] == [source.sandbox_id]
+            assert listed[0].created_at == reconnected.created_at
+            for handle in (reconnected, listed[0]):
+                assert tag in handle.tags
+                assert set(sandbox_defaults.tags) <= set(handle.tags)
+            session.adopt(reconnected)
+            assert session.sandbox_count == 1
+            assert reconnected.exec(["printf", "adopted"]).result().stdout == "adopted"
+        assert not Sandbox.list(tags=[tag]).result()
+
+
+def test_remote_map_preserves_input_order(sandbox_defaults: SandboxDefaults) -> None:
+    with Sandbox.session(sandbox_defaults) as session:
+
+        @session.function()
+        def add(left: int, right: int) -> int:
+            return left + right
+
+        refs = add.map([(4, 5), (1, 2)])
+        done, pending = wait(refs, timeout=90)
+        assert len(done) == len(refs)
+        assert not pending
+        assert results(refs) == [9, 3]

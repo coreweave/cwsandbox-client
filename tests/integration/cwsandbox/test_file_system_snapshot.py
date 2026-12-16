@@ -16,15 +16,18 @@ Set CWSANDBOX_BASE_URL and CWSANDBOX_API_KEY before running.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from uuid import uuid4
 
 import pytest
 
 from cwsandbox import (
     FileSystemSnapshot,
+    FileSystemSnapshotBucketMode,
     FileSystemSnapshotOptions,
     FileSystemSnapshotStatus,
     FileSystemSnapshotTrigger,
@@ -36,6 +39,7 @@ from cwsandbox._defaults import DEFAULT_BASE_URL
 from cwsandbox._network import create_channel, parse_grpc_target
 from cwsandbox._proto import sandbox_pb2, sandbox_pb2_grpc
 from cwsandbox.exceptions import SnapshotNotFoundError, SnapshotNotSupportedError
+from tests.integration.cwsandbox._cli import cli
 
 MOUNT_PATH = "/workspace"
 
@@ -257,3 +261,104 @@ def test_list_snapshots_filters_by_source(fss_defaults: SandboxDefaults) -> None
         finally:
             for snapshot_id in snapshot_ids.values():
                 Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
+
+
+def _clean_up_failed_replay(
+    source_id: str, captured: FileSystemSnapshot | None, failure: BaseException
+) -> None:
+    # Keep the original capture even if the list operation under test fails.
+    owned: dict[str, FileSystemSnapshot] = {}
+    if captured is not None and captured.source_sandbox_id == source_id:
+        owned[captured.file_system_snapshot_id] = captured
+
+    # A capture can outlive the request, even when no ID reached the caller.
+    try:
+        for snapshot in Sandbox.list_snapshots(source_sandbox_id=source_id).result():
+            if snapshot.source_sandbox_id == source_id:
+                owned[snapshot.file_system_snapshot_id] = snapshot
+    except Exception as error:
+        failure.add_note(f"Could not list snapshots for {source_id} ({type(error).__name__})")
+
+    for snapshot_id, snapshot in owned.items():
+        try:
+            if snapshot.status == FileSystemSnapshotStatus.CREATING:
+                settled = _wait_until_settled(snapshot_id)
+                if settled.status == FileSystemSnapshotStatus.CREATING:
+                    failure.add_note(f"Snapshot {snapshot_id} is still being created")
+                    continue
+            Sandbox.delete_snapshot(snapshot_id, missing_ok=True).result()
+        except SnapshotNotFoundError:
+            continue
+        except Exception as error:
+            failure.add_note(f"Could not clean up snapshot {snapshot_id} ({type(error).__name__})")
+
+
+def test_manual_snapshot_request_replay(fss_defaults: SandboxDefaults) -> None:
+    """Both capture helpers honor the same idempotency key."""
+    request_id = str(uuid4())
+    with (
+        skip_if_fss_unsupported(),
+        Sandbox.run(defaults=fss_defaults, file_system_snapshot=_fss_options()) as source,
+    ):
+        source.wait()
+        assert source.sandbox_id
+        captured: FileSystemSnapshot | None = None
+        try:
+            # Keep the ID before the replay waits for readiness and can raise.
+            captured = source.create_snapshot(
+                request_id=request_id, wait_for_ready=False, retry_budget_seconds=15
+            ).result()
+            assert captured.source_sandbox_id == source.sandbox_id
+            replay_id = source.snapshot(request_id=request_id, retry_budget_seconds=15).result()
+            assert replay_id == captured.file_system_snapshot_id
+            listed = Sandbox.list_snapshots(
+                source_sandbox_id=source.sandbox_id, status=FileSystemSnapshotStatus.READY
+            ).result()
+            assert [item.file_system_snapshot_id for item in listed] == [replay_id]
+
+            # Share the key across the SDK and CLI so the CLI must reuse the archive.
+            created = json.loads(
+                cli(
+                    "snapshots",
+                    "create",
+                    source.sandbox_id,
+                    "--request-id",
+                    request_id,
+                    "-o",
+                    "json",
+                )
+            )
+            assert created["file_system_snapshot_id"] == replay_id
+            fetched = json.loads(cli("snapshots", "get", replay_id, "-o", "json"))
+            assert fetched["source_sandbox_id"] == source.sandbox_id
+            rows = json.loads(
+                cli(
+                    "snapshots",
+                    "list",
+                    "--source-sandbox-id",
+                    source.sandbox_id,
+                    "--status",
+                    "ready",
+                    "-o",
+                    "json",
+                )
+            )
+            assert [row["file_system_snapshot_id"] for row in rows] == [replay_id]
+            cli("snapshots", "delete", replay_id)
+            with pytest.raises(SnapshotNotFoundError):
+                Sandbox.get_snapshot(replay_id).result()
+            assert not Sandbox.list_snapshots(source_sandbox_id=source.sandbox_id).result()
+        except BaseException as failure:
+            _clean_up_failed_replay(source.sandbox_id, captured, failure)
+            raise
+
+
+def test_snapshot_bucket_configuration() -> None:
+    """Read the effective archive destination without changing organization settings."""
+    with skip_if_fss_unsupported():
+        config = Sandbox.get_snapshot_bucket_config().result()
+        assert config.effective_bucket_name
+        if config.mode == FileSystemSnapshotBucketMode.BRING_YOUR_OWN:
+            assert config.bucket_name == config.effective_bucket_name
+        else:
+            assert config.mode == FileSystemSnapshotBucketMode.CW_MANAGED

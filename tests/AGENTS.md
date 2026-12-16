@@ -10,14 +10,14 @@ SPDX-PackageName: cwsandbox-client
 
 ```
 tests/
-├── unit/cwsandbox/        # Mock-based tests, no network calls (284 tests)
+├── unit/cwsandbox/        # Mock-based tests, no network calls
 │   ├── conftest.py     # Auth env var clearing (autouse=True)
-│   └── test_*.py       # 10 test files (one per source module + utilities)
-└── integration/           # Real backend operations (31 tests)
+│   └── test_*.py       # SDK and CLI unit tests
+└── integration/           # Real backend operations
     ├── conftest.py     # Integration-root CLI options (e.g., --cwsandbox-runner-ids)
     └── cwsandbox/
         ├── conftest.py # Shared fixtures (auth, sandbox_defaults, runner-ID resolution)
-        └── test_*.py   # 3 test files (auth, sandbox, session)
+        └── test_*.py   # SDK and CLI integration tests
 ```
 
 ## Running Tests
@@ -155,12 +155,25 @@ Any test path that may create a sandbox - directly via `Sandbox.run()`, indirect
 
 | File | Coverage |
 |------|----------|
-| `test_sandbox.py` | Sandbox lifecycle, file ops, exec, working_dir, scratch volume, runtime_class, TLS passthrough, HTTPS share-token. Uses `require_auth`; TLS and share-token skip when no runner advertises them. |
-| `test_dns_egress.py` | DNS-name HTTPS egress, plus port-53 DNS mode: `deny_egress` alone still resolves, `dns_egress=DENY` blocks lookups. Uses `require_auth`; skips when no runner admits names or can enforce a DNS deny. |
-| `test_network_config.py` | NetworkConfig CRUD, precreate bind / IN_USE, live `update_network()` hostname add/remove. Uses `require_auth`; skips when the backend does not serve NetworkConfig or cannot grant names live. |
-| `test_session.py` | Session management, function execution. Uses `require_auth`. |
-| `test_file_system_snapshot.py` | FSS snapshot/fork/restore/management. Uses `require_auth`; skips gracefully on `SnapshotNotSupportedError` when the org is not FSS-enabled. |
-| `test_wandb.py` | W&B metrics logging. Uses `require_auth`; live checks also need `WANDB_API_KEY`. |
+| `test_sandbox.py` | Lifecycle, logs and cursor resume, functions, files, stdin, scratch storage, runtime class, services, TLS and share tokens. Set `CWSANDBOX_TEST_DIRECT_DATA_PLANE=1` to require direct connectivity. |
+| `test_create_options.py` | Startup files, security context and missing templates. Optional template, secret, private registry and object storage fixtures are listed in `.env.example`. |
+| `test_cli.py` | Inspect an SDK-created sandbox, list it by tag, transfer binary files and propagate process exit codes. |
+| `test_data_plane.py` | Gateway streaming file reads and writes, UTF-8 output, exec deadlines and a terminal round trip. |
+| `test_directory_upload.py` | Resumable directory upload, symlinks, missing tools and a sidecar target. |
+| `test_discovery.py` | Runner capabilities, availability, resource filters and targeting. |
+| `test_display_name.py`, `test_purge.py` | Name lookup, uniqueness and reuse, dry run and bulk cleanup by unique tag. |
+| `test_dns_egress.py`, `test_network_config.py` | DNS policy, stored and platform-managed configs, binding, stale versions and live network changes. |
+| `test_file_system_snapshot.py` | Capture, request replay, restore, snapshot on stop, filtering, deletion and read-only bucket lookup. Keep snapshot tests here so environments without archive storage can exclude this file. |
+| `test_headless_services.py` | Headless service URLs and incompatible public service options. |
+| `test_multi_container.py` | Primary and sidecar operations, batch files after reconnect, shared volumes and localhost networking. |
+| `test_run_from_file.py` | Compose dependencies, engine mode, image override and request replay. |
+| `test_session.py` | Reconnect and adopt, discovery metadata, cleanup, function serialization and parallel results. |
+| `test_volume.py` | Volume lookup and filtering, managed storage lifecycle, attachment, in-use deletion and read-only remount. PVC registration uses a dedicated test claim. |
+| `test_wandb.py` | W&B metrics. Live checks also need `WANDB_API_KEY`. |
+
+Run `uv run pytest tests/integration/ -n 4 -v --tb=short -rs` to see which capabilities the target exercised. An unconfigured fixture skips only its own case. Managed-volume tests need an admin identity and a runner with managed storage. The PVC test requires a managed runner in the configured runner list when one is supplied. It removes only its own registration. To run the entire suite on a single pinned runner, choose one that also supports snapshots, networking and Compose.
+
+Keep transport fault injection, retry timing and malformed response checks in the unit suite. Live tests share a deployment, so they should never exhaust capacity or change organization settings to trigger a failure.
 
 ## Parallel Execution
 
@@ -175,11 +188,6 @@ uv run pytest tests/integration/ -n 4 -v   # Specific worker count
 - Each test creates its own sandbox instance (natural isolation)
 - No shared state between tests
 - Module-scoped fixtures (sandbox_defaults) are thread-safe
-
-**Performance characteristics:**
-- Sequential: ~3 minutes for 31 tests
-- Parallel: Scales well since sandbox startup (30-60s) is the bottleneck
-- Backend is the limiting factor, not local CPU
 
 **When to use sequential:**
 - Debugging test failures (`-n 0` or omit `-n`)

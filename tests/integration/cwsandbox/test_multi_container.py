@@ -141,6 +141,17 @@ def test_multi_container_exec_files_and_echo(
             assert sandbox.read_file(path, container=_HELPER).result() == payload
             with pytest.raises(SandboxFileError):
                 sandbox.read_file(path).result()
+
+            # Reconnect before using the batch helpers to exercise container selection
+            # without any locally cached create arguments.
+            assert sandbox.sandbox_id
+            remote = Sandbox.from_id(sandbox.sandbox_id).result()
+            files = {path: b"\x00helper", "/tmp/message.txt": "héllo".encode()}
+            remote.write_files(files, container=_HELPER).result()
+            assert remote.read_files(files, container=_HELPER).result() == files
+            assert remote.read_text("/tmp/message.txt", container=_HELPER).result() == "héllo"
+            with pytest.raises(SandboxFileError):
+                remote.read_text("/tmp/message.txt").result()
     except SandboxError as exc:
         _skip_if_multi_container_unavailable(exc)
         raise
