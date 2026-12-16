@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import grpc
 import pytest
 
-from cwsandbox import Sandbox
+from cwsandbox import Sandbox, SandboxStreamInterruptedError
 from cwsandbox._proto import sandbox_pb2
-from cwsandbox._sandbox import _PreparedDataPlaneCall
+from cwsandbox._sandbox import _exec_stream_error, _PreparedDataPlaneCall, _translate_rpc_error
 from cwsandbox.exceptions import SandboxError, SandboxTimeoutError
 
 
@@ -140,7 +140,24 @@ async def test_internal_error_before_deadline_is_not_a_timeout(binary):
                 ["true"], asyncio.Queue(), asyncio.Queue(), timeout_seconds=10
             )
     assert not isinstance(excinfo.value, SandboxTimeoutError)
+    assert isinstance(excinfo.value, SandboxStreamInterruptedError)
+    assert excinfo.value.__cause__ is internal
     assert "Internal error from Core" in str(excinfo.value)
+    prepared.stub.StreamExec.assert_called_once()
+
+
+@pytest.mark.parametrize("code", ["RUNNER_DRAINING", "RUNNER_UNAVAILABLE", "STREAM_INTERRUPTED"])
+def test_interruption_retains_stream_reason(code):
+    err = _exec_stream_error("stopping", code)
+    assert isinstance(err, SandboxStreamInterruptedError)
+    assert err.reason == code
+
+
+def test_unrelated_internal_errors_keep_their_class():
+    internal = grpc.aio.AioRpcError(grpc.StatusCode.INTERNAL, (), (), "Internal error from Core")
+    assert type(_translate_rpc_error(internal)) is SandboxError
+    server = grpc.aio.AioRpcError(grpc.StatusCode.INTERNAL, (), (), "server error")
+    assert type(_translate_rpc_error(server, exec_stream=True)) is SandboxError
 
 
 @pytest.mark.asyncio

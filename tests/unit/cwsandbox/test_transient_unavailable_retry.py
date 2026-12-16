@@ -28,6 +28,7 @@ from cwsandbox._types import DataPlaneMode
 from cwsandbox.exceptions import (
     SandboxError,
     SandboxNotFoundError,
+    SandboxProtocolError,
     SandboxUnavailableError,
 )
 
@@ -150,6 +151,20 @@ class TestRetryPolicy:
         with pytest.raises(grpc.RpcError) as exc_info:
             await _run(calls)
         assert exc_info.value is err
+        assert len(calls.timeouts) == 1
+
+    @pytest.mark.asyncio
+    async def test_status_read_spends_the_original_deadline(self) -> None:
+        calls = _Calls(_RpcError(grpc.StatusCode.UNAVAILABLE), "unexpected")
+        now = 0.0
+
+        async def check(remaining: float) -> None:
+            nonlocal now
+            assert remaining == 30.0
+            now += 29.0
+
+        with _patch_sleep(AsyncMock()), _patch_monotonic(lambda: now), pytest.raises(grpc.RpcError):
+            await _run(calls, reconcile=check)
         assert len(calls.timeouts) == 1
 
     @pytest.mark.asyncio
@@ -414,6 +429,81 @@ def _stoppable(defaults: SandboxDefaults | None = None) -> tuple[Sandbox, MagicM
 
 
 class TestStop:
+    @pytest.mark.parametrize(
+        "state", [SandboxStatus.TERMINATING, SandboxStatus.COMPLETED, SandboxStatus.RUNNING]
+    )
+    def test_lost_stop_reply_checks_status_before_retry(self, state: SandboxStatus) -> None:
+        sandbox, stub = _stoppable()
+        info = sandbox_pb2.Sandbox(sandbox_id="sb-1")
+        info.status.state = state.to_proto()
+        stub.GetSandbox = AsyncMock(return_value=info)
+        stub.DeleteSandbox = AsyncMock(
+            side_effect=[
+                _RpcError(grpc.StatusCode.UNAVAILABLE),
+                sandbox_pb2.DeleteSandboxResponse(),
+            ]
+        )
+        with patch.object(sandbox, "_await_terminal_after_stop", new_callable=AsyncMock) as poll:
+            sandbox.stop().result()
+        stub.GetSandbox.assert_awaited_once()
+        if state == SandboxStatus.COMPLETED:
+            assert sandbox.status == state
+            poll.assert_not_awaited()
+        else:
+            poll.assert_awaited_once()
+        if state == SandboxStatus.RUNNING:
+            first, retry = stub.DeleteSandbox.await_args_list
+            assert first.args == retry.args
+            assert retry.kwargs["timeout"] < first.kwargs["timeout"]
+        else:
+            stub.DeleteSandbox.assert_awaited_once()
+
+    def test_lost_stop_reply_unconfirmed_does_not_replay(self) -> None:
+        sandbox, stub = _stoppable()
+        stub.DeleteSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        stub.GetSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        with pytest.raises(SandboxUnavailableError):
+            sandbox.stop().result()
+        stub.DeleteSandbox.assert_awaited_once()
+        stub.GetSandbox.assert_awaited_once()
+
+    def test_lost_stop_reply_then_absent_counts_as_stopped(self) -> None:
+        sandbox, stub = _stoppable()
+        stub.DeleteSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        stub.GetSandbox = AsyncMock(side_effect=_not_found())
+        with _patch_sleep(AsyncMock()):
+            sandbox.stop().result()
+        assert sandbox.status == SandboxStatus.TERMINATED
+        stub.DeleteSandbox.assert_awaited_once()
+
+    def test_lost_stop_reply_then_unknown_state_does_not_replay(self) -> None:
+        sandbox, stub = _stoppable()
+        stub.DeleteSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        stub.GetSandbox = AsyncMock(return_value=sandbox_pb2.Sandbox(sandbox_id="sb-1"))
+        with _patch_sleep(AsyncMock()), pytest.raises(SandboxProtocolError):
+            sandbox.stop().result()
+        stub.DeleteSandbox.assert_awaited_once()
+
+    def test_repeated_lost_stop_replies_keep_delete_attempt_limit(self) -> None:
+        sandbox, stub = _stoppable()
+        info = sandbox_pb2.Sandbox(sandbox_id="sb-1")
+        info.status.state = SandboxStatus.RUNNING.to_proto()
+        stub.GetSandbox = AsyncMock(return_value=info)
+        stub.DeleteSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        with _patch_sleep(AsyncMock()), pytest.raises(SandboxUnavailableError):
+            sandbox.stop().result()
+        assert stub.DeleteSandbox.await_count == 3
+        assert stub.GetSandbox.await_count == 2
+
+    def test_lost_snapshot_reply_never_replays(self) -> None:
+        sandbox, stub = _stoppable()
+        sandbox._scratch_volume_names = ("workspace",)
+        stub.DeleteSandbox = AsyncMock(side_effect=_RpcError(grpc.StatusCode.UNAVAILABLE))
+        with pytest.raises(SandboxUnavailableError):
+            sandbox.stop(snapshot_on_stop=True).result()
+        stub.DeleteSandbox.assert_awaited_once()
+        stub.GetSandbox.assert_not_called()
+
     def test_plain_stop_retries_hinted_unavailable(self) -> None:
         sandbox, stub = _stoppable()
         stub.DeleteSandbox = AsyncMock(side_effect=[_hinted(), sandbox_pb2.DeleteSandboxResponse()])

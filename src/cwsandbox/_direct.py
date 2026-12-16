@@ -113,6 +113,7 @@ class _DirectChannelPool:
                     bundle.target,
                     True,
                     credentials=bundle.channel_credentials,
+                    streaming=True,
                 )
                 entry = _PoolEntry(
                     channel=channel,

@@ -236,6 +236,7 @@ from cwsandbox.exceptions import (
     SandboxResourceExhaustedError,
     SandboxSnapshotError,
     SandboxStreamBackpressureError,
+    SandboxStreamInterruptedError,
     SandboxStreamTruncatedError,
     SandboxTerminalStateUnavailableError,
     SandboxTerminatedError,
@@ -1128,6 +1129,7 @@ def _translate_rpc_error(
     file_system_snapshot_id: str | None = None,
     volume_id: str | None = None,
     network_config_id: str | None = None,
+    exec_stream: bool = False,
 ) -> CWSandboxError:
     """Translate gRPC RpcError to appropriate CWSandbox exception.
 
@@ -1163,6 +1165,7 @@ def _translate_rpc_error(
         e: The gRPC RpcError to translate.
         sandbox_id: Optional sandbox ID for context in error messages.
         operation: Description of the operation that failed.
+        exec_stream: True for an error raised while consuming StreamExec.
         filepath: Optional file path for file-op callers; used as fallback
             target for ``SandboxFileError.filepath``.
 
@@ -1176,6 +1179,18 @@ def _translate_rpc_error(
     metadata = parsed.metadata if parsed is not None else None
     retry_delay = parsed.retry_delay if parsed is not None else None
     domain_trusted = parsed is not None and parsed.domain == CWSANDBOX_ERROR_DOMAIN
+
+    # grpcio can report this local status during teardown. The exec
+    # collector checks its deadline first. Never make this a replay signal.
+    if (
+        exec_stream
+        and code == grpc.StatusCode.INTERNAL
+        and details == "Internal error from Core"
+        and parsed is None
+    ):
+        return SandboxStreamInterruptedError(
+            f"{operation} failed: {details}. The command outcome is unknown."
+        )
 
     if domain_trusted and reason is not None:
         parsed_metadata = parsed.metadata if parsed is not None else {}
@@ -1679,9 +1694,11 @@ def _exec_stream_error(message: str, code: str | None) -> SandboxExecutionError:
     with guidance (use a file for large output; re-run only if idempotent).
 
     For both, the code is carried on ``.stream_code`` (a streaming-channel
-    code), not ``.reason`` (the AIP-193 ErrorInfo namespace). Every other code
-    stays a plain ``SandboxExecutionError`` carrying the raw ``reason``.
+    code). Interruptions retain the raw reason on SandboxStreamInterruptedError.
+    Other errors retain it on SandboxExecutionError.
     """
+    if code in (_STREAMING_INTERRUPTED, _STREAMING_RUNNER_DRAINING, _STREAMING_RUNNER_UNAVAILABLE):
+        return SandboxStreamInterruptedError(f"Exec stream error: {message}", reason=code)
     if code == STREAM_BACKPRESSURE:
         return SandboxStreamBackpressureError(
             "Output stream ended early because it was not being read fast "
@@ -1911,29 +1928,20 @@ async def _retry_transient_unavailable(
     enabled: bool = True,
     max_attempts: int = TRANSIENT_UNAVAILABLE_MAX_ATTEMPTS,
     still_valid: Callable[[], bool] | None = None,
+    reconcile: Callable[[float], Awaitable[_T | None]] | None = None,
 ) -> _T:
-    """Retry one idempotent unary RPC when the server says it is transiently unavailable.
+    """Retry an idempotent unary RPC within one timeout and attempt limit.
 
-    ``attempt(rpc_timeout)`` performs exactly one raw stub call and lets
-    ``grpc.RpcError`` escape untranslated. ``timeout`` bounds the whole retry
-    sequence: the first call gets it unchanged, later calls get what is left.
-    A failure is retried only when ``enabled``, fewer than ``max_attempts``
-    calls have been made, the error matches ``_transient_unavailable_hint``,
-    the hint is at most ``MAX_POLL_RETRY_HINTED_DELAY_SECONDS`` (a longer one
-    is raised rather than slept or clamped below what the server asked), and
-    after the jittered delay at least ``TRANSIENT_UNAVAILABLE_MIN_ATTEMPT_SECONDS``
-    of ``timeout`` remains for the next call. After sleeping, ``still_valid`` (when
-    given) must still hold, e.g. the channel the attempt uses was not closed
-    by a concurrent stop. Otherwise the last raw ``grpc.RpcError`` is
-    re-raised for the call site to translate. Cancellation propagates.
+    The attempt receives the remaining timeout and lets raw grpc.RpcError
+    escape. Honor a server RetryInfo hint in full, including zero. Raise if
+    it exceeds MAX_POLL_RETRY_HINTED_DELAY_SECONDS or leaves too little
+    time for another call. This differs from _retry_transient_rpc, which
+    backs off even when the server provides no hint.
 
-    This reads ``RetryInfo`` differently from ``_retry_transient_rpc`` on
-    purpose; keep the two in mind together when changing either. That helper
-    retries every translated transient error, with or without a hint, so it
-    clamps a long hint to its cap and treats a zero hint as missing and uses
-    its own backoff. This one retries only because the server supplied the
-    hint, so it never sleeps less than the hint: a zero hint retries at once,
-    and a hint above the cap is raised rather than clamped.
+    Only plain stop supplies reconcile for a bare UNAVAILABLE. After backoff
+    it reads the sandbox and returns an observed result, or None to retry.
+    Check the remaining time and stub identity after each wait so cancelling
+    a concurrent stop cannot trigger a retry on a closed channel.
     """
     deadline = time.monotonic() + timeout
     rpc_timeout = timeout
@@ -1943,10 +1951,20 @@ async def _retry_transient_unavailable(
         try:
             return await attempt(rpc_timeout)
         except grpc.RpcError as e:
-            hint = _transient_unavailable_hint(e) if enabled else None
-            if hint is None or attempts >= max_attempts:
+            if not enabled or attempts >= max_attempts:
                 raise
-            delay, reason = hint
+            hint = _transient_unavailable_hint(e)
+            if hint is not None:
+                delay, reason = hint
+            elif (
+                reconcile is not None
+                and e.code() == grpc.StatusCode.UNAVAILABLE
+                and parse_error_info(e) is None
+            ):
+                delay = DEFAULT_POLL_INTERVAL_SECONDS * 2 ** (attempts - 1)
+                reason = "lost reply"
+            else:
+                raise
             if delay > MAX_POLL_RETRY_HINTED_DELAY_SECONDS:
                 raise
             sleep_for = delay * random.uniform(1.0, 1.0 + TRANSIENT_UNAVAILABLE_JITTER)
@@ -1966,6 +1984,15 @@ async def _retry_transient_unavailable(
                 raise
             if still_valid is not None and not still_valid():
                 raise
+            if hint is None and reconcile is not None:
+                observed = await reconcile(rpc_timeout)
+                if observed is not None:
+                    return observed
+                rpc_timeout = deadline - time.monotonic()
+                if rpc_timeout < TRANSIENT_UNAVAILABLE_MIN_ATTEMPT_SECONDS:
+                    raise
+                if still_valid is not None and not still_valid():
+                    raise
 
 
 _R = TypeVar("_R")
@@ -5255,7 +5282,7 @@ class Sandbox:
                 return self._streaming_channel
 
             target, is_secure = parse_grpc_target(self._base_url)
-            channel = create_channel(target, is_secure)
+            channel = create_channel(target, is_secure, streaming=True)
 
             try:
                 await asyncio.wait_for(
@@ -7292,6 +7319,8 @@ class Sandbox:
                 # stop retries transient UNAVAILABLE; a snapshot-on-stop never
                 # does (replaying it could archive twice or lose the IDs).
                 stub = self._stub
+                # Count recovery reads here as well. A NOT_FOUND after a lost
+                # reply has the same meaning on Get as on a repeated Delete.
                 attempts = 0
 
                 async def _attempt(rpc_timeout: float) -> Any:
@@ -7303,10 +7332,33 @@ class Sandbox:
                         metadata=self._auth_metadata,
                     )
 
+                async def _reconcile(remaining: float) -> sandbox_pb2.DeleteSandboxResponse | None:
+                    # A broken socket can lose the reply after the delete committed.
+                    # Retry only if a fresh read confirms an active sandbox.
+                    nonlocal attempts
+                    attempts += 1
+                    observed = await stub.GetSandbox(
+                        sandbox_pb2.GetSandboxRequest(sandbox_id=sandbox_id),
+                        timeout=min(self._poll_rpc_timeout_seconds, remaining),
+                        metadata=self._auth_metadata,
+                    )
+                    info = _as_sandbox_view(observed, sandbox_id=sandbox_id)
+                    state = SandboxStatus.from_proto(info.sandbox_status)
+                    if state == SandboxStatus.UNSPECIFIED:
+                        raise SandboxProtocolError(
+                            "Cannot confirm sandbox state after lost stop reply"
+                        )
+                    if state in _TERMINAL_STATUSES:
+                        self._state = self._apply_sandbox_info(info)
+                    if self._is_done or self._is_stopping or state == SandboxStatus.TERMINATING:
+                        return sandbox_pb2.DeleteSandboxResponse(sandbox=observed)
+                    return None
+
                 try:
                     response = await _retry_transient_unavailable(
                         _attempt,
                         timeout=client_deadline,
+                        reconcile=None if snapshot_on_stop else _reconcile,
                         operation="Stop sandbox",
                         enabled=not snapshot_on_stop,
                         # A joiner cancelled during backoff closes the channel
@@ -7397,7 +7449,10 @@ class Sandbox:
                     )
                     return
 
-                # RPC succeeded: transition to _Stopping
+                # A plain stop's status read or concurrent poll may have observed exit.
+                if not snapshot_on_stop and self._is_done:
+                    self._stop_owned = True
+                    return
                 self._state = _Stopping(
                     sandbox_id=sandbox_id,
                     runner_id=(prev.runner_id if isinstance(prev, (_Running,)) else None),
@@ -8436,8 +8491,11 @@ class Sandbox:
                         break
                     if isinstance(item, grpc.aio.AioRpcError):
                         raise _translate_rpc_error(
-                            item, sandbox_id=self._sandbox_id, operation="TTY exec"
-                        )
+                            item,
+                            sandbox_id=self._sandbox_id,
+                            operation="TTY exec",
+                            exec_stream=True,
+                        ) from item
                     if isinstance(item, Exception):
                         raise item
 
@@ -8714,11 +8772,14 @@ class Sandbox:
                         )
                     )
                 else:
-                    await response_queue.put(
-                        _translate_rpc_error(
-                            e, sandbox_id=self._sandbox_id, operation="Execute command"
-                        )
+                    error = _translate_rpc_error(
+                        e,
+                        sandbox_id=self._sandbox_id,
+                        operation="Execute command",
+                        exec_stream=True,
                     )
+                    error.__cause__ = e
+                    await response_queue.put(error)
             except Exception as e:
                 await response_queue.put(e)
             finally:
@@ -8842,7 +8903,7 @@ class Sandbox:
         # command's outcome unknown. Reporting 0 would turn an interrupted
         # command into a success.
         if exit_code is None:
-            raise SandboxExecutionError(
+            raise SandboxStreamInterruptedError(
                 f"Command {shlex.join(command)} ended without an exit status from the "
                 "sandbox; it may not have finished"
             )
@@ -9223,6 +9284,7 @@ class Sandbox:
                     sandbox_id=self._sandbox_id,
                     operation=operation,
                     filepath=filepath,
+                    exec_stream=True,
                 ) from e
         finally:
             ready_event.set()
@@ -10625,6 +10687,7 @@ class Sandbox:
                         sandbox_id=self._sandbox_id,
                         operation="read_file_streaming",
                         filepath=filepath,
+                        exec_stream=True,
                     ) from exc
             finally:
                 with contextlib.suppress(Exception):

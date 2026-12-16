@@ -534,3 +534,14 @@ class TestPaginateAsync:
             self._run(
                 paginate_async(rpc, request, "items", (), timeout=10.0, operation="List sandboxes")
             )
+
+
+def test_keepalive_only_on_streaming_channels_with_active_calls() -> None:
+    with patch("grpc.aio.insecure_channel") as channel:
+        create_channel("localhost:50051", False, streaming=True)
+        options = dict(channel.call_args.kwargs["options"])
+    assert options["grpc.keepalive_time_ms"] == 60_000
+    assert options["grpc.keepalive_timeout_ms"] == 20_000
+    assert options["grpc.keepalive_permit_without_calls"] == 0
+    assert options["grpc.http2.max_pings_without_data"] == 0
+    assert "grpc.keepalive_time_ms" not in dict(_default_channel_options())

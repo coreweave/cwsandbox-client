@@ -251,6 +251,14 @@ class SandboxStreamBackpressureError(SandboxExecutionError):
         self.stream_code = stream_code
 
 
+class SandboxStreamInterruptedError(SandboxExecutionError):
+    """The exec stream ended before the command outcome could be confirmed.
+
+    The command may have run. Check its effects before repeating it.
+    Server interruption frames retain their code in the reason attribute.
+    """
+
+
 class SandboxStreamTruncatedError(SandboxExecutionError):
     """Raised when streamed output was cut short rather than delivered whole.
 
