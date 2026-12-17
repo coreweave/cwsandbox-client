@@ -1,0 +1,14 @@
+## Intent & Decisions
+Address both SDK PR 234 review comments. Keep the credential issuance lock for ConnectSandbox and close. Invalidate matching cache entries synchronously on the SDK event loop before awaiting lease cleanup.
+## Actions & Verification
+Ran all 2141 unit tests, Ruff lint and format, mypy, and docstring hygiene successfully. No live Runner test.
+## Errors & Mistakes
+The original invalidation reused the issuance lock. Both text and binary exec blocked in the new regression while a file read was negotiating another permission.
+## Attempts & Outcomes
+Using events to hold the read open reproduced both failures without sleep timing. Both tests now receive the typed denial before releasing the read. In separate in-memory checks, removing each of the three guards caused the corresponding exec and read cases to fail as intended.
+## Findings & Constraints
+Cache reads and mutations run on the SDK loop. Keep the key comparison and the removal loop free of awaits so late denials cannot evict replacements. Preserve the existing pooled channel lease lifecycle.
+## Relevant Files & Commits
+bacbadf introduced typed credential recovery. src/cwsandbox/_sandbox.py checks gRPC status and ErrorInfo before invalidation and maps expired deadlines for both exec paths.
+## Open Questions
+Credential renewal still needs a Runner that emits the structured stale credential reason for live testing.
