@@ -4528,6 +4528,19 @@ class TestSandboxFileTooLarge:
         assert exc_info.value.reason == "CWSANDBOX_FILE_TOO_LARGE"
         fallback.assert_not_awaited()
 
+    def test_stream_write_reports_undecodable_frame_and_partial_file(self) -> None:
+        sandbox = self._setup_running_sandbox()
+        call = MockBidirectionalStreamCall(responses=[None])
+        sandbox._streaming_channel, stub = create_mock_channel_and_stub_bidirectional(call)
+        with (
+            patch.object(sandbox, "_ensure_client", new_callable=AsyncMock),
+            patch("cwsandbox._sandbox.sandbox_pb2_grpc.SandboxServiceStub", return_value=stub),
+            pytest.raises(SandboxFileError, match="partial or truncated") as caught,
+        ):
+            sandbox.write_file_streaming("/tmp/output", b"hello").result()
+        assert caught.value.filepath == "/tmp/output"
+        assert isinstance(caught.value.__cause__, SandboxProtocolError)
+
     def test_write_file_streaming_iterator_chunks_reach_stdin(self) -> None:
         """write_file_streaming passes each iterator chunk through to stdin."""
         sandbox = self._setup_running_sandbox()

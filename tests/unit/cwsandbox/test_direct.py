@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,7 +28,12 @@ from cwsandbox._direct import (
 from cwsandbox._proto import sandbox_pb2
 from cwsandbox._sandbox import Sandbox
 from cwsandbox._types import DataPlaneMode, LogCursor
-from cwsandbox.exceptions import CWSandboxError, SandboxLogResumeError, SandboxUnavailableError
+from cwsandbox.exceptions import (
+    CWSandboxAuthenticationError,
+    CWSandboxError,
+    SandboxLogResumeError,
+    SandboxUnavailableError,
+)
 
 
 class _FakeChannel:
@@ -71,6 +78,7 @@ class _DirectAioRpcError(grpc.aio.AioRpcError):
         code: grpc.StatusCode,
         *,
         reason: str | None = None,
+        domain: str = "cwsandbox.com",
         details: str = "transient failure",
         metadata: dict[str, str] | None = None,
     ) -> None:
@@ -80,7 +88,7 @@ class _DirectAioRpcError(grpc.aio.AioRpcError):
         if reason is not None:
             info = error_details_pb2.ErrorInfo(
                 reason=reason,
-                domain="cwsandbox.com",
+                domain=domain,
                 metadata=metadata or {},
             )
             detail = any_pb2.Any()
@@ -609,6 +617,160 @@ async def test_direct_mode_does_not_fall_back() -> None:
         pytest.raises(SandboxUnavailableError, match="Direct data-plane access is unavailable"),
     ):
         await sandbox._prepare_streaming_call()
+
+
+_STALE_REASON = "CWSANDBOX_DIRECT_CREDENTIAL_STALE"
+
+
+@contextmanager
+def _direct_calls(sandbox: Sandbox, stub: MagicMock) -> Iterator[None]:
+    with (
+        patch.object(sandbox, "_ensure_started_async", AsyncMock()),
+        patch.object(sandbox, "_wait_until_running_async", AsyncMock()),
+        patch.object(sandbox, "_ensure_client", AsyncMock()),
+        patch("cwsandbox._direct._CHANNEL_POOL", _DirectChannelPool()),
+        patch("cwsandbox._direct.create_channel", side_effect=lambda *a, **kw: _FakeChannel()),
+        patch(
+            "cwsandbox._direct.sandbox_data_plane_pb2_grpc.SandboxDataPlaneServiceStub",
+            return_value=stub,
+        ),
+    ):
+        yield
+
+
+@pytest.mark.parametrize("binary", [False, True], ids=["text", "binary"])
+@pytest.mark.asyncio
+async def test_stale_exec_denial_does_not_wait_for_read_credentials(binary: bool) -> None:
+    sandbox = _running_sandbox(DataPlaneMode.DIRECT)
+    read_started = asyncio.Event()
+    finish_read = asyncio.Event()
+
+    async def connect(
+        request: sandbox_pb2.ConnectSandboxRequest, **kwargs: object
+    ) -> sandbox_pb2.SandboxConnection:
+        (permission,) = request.requested_permissions
+        if permission == sandbox_pb2.SANDBOX_DATA_PERMISSION_READ_FILE:
+            read_started.set()
+            await finish_read.wait()
+        response = _connection_response(permission)
+        response.client_certificate_chain_pem = f"certificate-{permission}".encode()
+        return response
+
+    assert sandbox._stub is not None
+    sandbox._stub.ConnectSandbox = AsyncMock(side_effect=connect)
+    stub = MagicMock()
+    stub.ReadFile = AsyncMock(return_value=sandbox_pb2.ReadFileResponse(content=b"ok"))
+    stub.StreamExec.return_value = _FakeExecCall(
+        error=_DirectAioRpcError(grpc.StatusCode.PERMISSION_DENIED, reason=_STALE_REASON)
+    )
+
+    with _direct_calls(sandbox, stub):
+        cached = await sandbox._prepare_streaming_call()
+        await cached.release()
+        read = asyncio.create_task(sandbox._read_file_unary_async("/file", 5))
+        try:
+            await asyncio.wait_for(read_started.wait(), timeout=2)
+            # The read holds the issuance lock until exec has reported the denial.
+            async with asyncio.timeout(2):
+                with pytest.raises(CWSandboxAuthenticationError) as caught:
+                    if binary:
+                        await sandbox._exec_streaming_binary_async(
+                            ["true"], operation="Exec", timeout_seconds=1
+                        )
+                    else:
+                        await sandbox._exec_streaming_async(
+                            ["true"], asyncio.Queue(), asyncio.Queue(), timeout_seconds=1
+                        )
+            assert caught.value.reason == _STALE_REASON
+            assert not read.done()
+        finally:
+            finish_read.set()
+            assert await read == b"ok"
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["exec", "read"])
+@pytest.mark.parametrize(
+    ("code", "domain", "reason", "refresh"),
+    [
+        pytest.param(
+            grpc.StatusCode.PERMISSION_DENIED,
+            "cwsandbox.com",
+            _STALE_REASON,
+            True,
+            id="stale-certificate",
+        ),
+        pytest.param(
+            grpc.StatusCode.PERMISSION_DENIED, "cwsandbox.com", None, False, id="policy-denial"
+        ),
+        pytest.param(
+            grpc.StatusCode.PERMISSION_DENIED,
+            "cwsandbox.com",
+            "CWSANDBOX_OTHER_DENIAL",
+            False,
+            id="wrong-reason",
+        ),
+        pytest.param(
+            grpc.StatusCode.PERMISSION_DENIED,
+            "other.example",
+            _STALE_REASON,
+            False,
+            id="foreign-domain",
+        ),
+        pytest.param(
+            grpc.StatusCode.UNAUTHENTICATED,
+            "cwsandbox.com",
+            _STALE_REASON,
+            False,
+            id="wrong-status",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_next_direct_call_refreshes_only_stale_credentials(
+    streaming: bool, code: grpc.StatusCode, domain: str, reason: str | None, refresh: bool
+) -> None:
+    sandbox = _running_sandbox(DataPlaneMode.DIRECT)
+    permission = (
+        sandbox_pb2.SANDBOX_DATA_PERMISSION_STREAM_EXEC
+        if streaming
+        else sandbox_pb2.SANDBOX_DATA_PERMISSION_READ_FILE
+    )
+    first = _connection_response(permission)
+    second = _connection_response(permission)
+    second.client_certificate_chain_pem = b"renewed certificate"
+    assert sandbox._stub is not None
+    connect = AsyncMock(side_effect=[first, second])
+    sandbox._stub.ConnectSandbox = connect
+    denial = _DirectAioRpcError(code, domain=domain, reason=reason)
+    stub = MagicMock()
+    stub.ReadFile = AsyncMock(side_effect=[denial, sandbox_pb2.ReadFileResponse(content=b"ok")])
+    stub.StreamExec.side_effect = [
+        _FakeExecCall(error=denial),
+        _FakeExecCall(
+            [sandbox_pb2.ExecStreamResponse(exit=sandbox_pb2.ExecStreamExit(exit_code=0))]
+        ),
+    ]
+
+    async def invoke() -> None:
+        if streaming:
+            await sandbox._exec_streaming_binary_async(["true"], operation="Exec")
+        else:
+            await sandbox._read_file_unary_async("/file", 5)
+
+    with _direct_calls(sandbox, stub):
+        # Keep an overlapping lease to deliver a delayed rejection after refresh.
+        old = await sandbox._prepare_data_plane_call(permission, streaming=streaming)
+        with pytest.raises(CWSandboxAuthenticationError) as caught:
+            await invoke()
+        assert caught.value.reason == reason
+        assert connect.await_count == 1
+        await invoke()
+        if refresh:
+            await old.discard_stale_credential(denial)
+            current = await sandbox._prepare_data_plane_call(permission, streaming=streaming)
+            await current.release()
+        await old.release()
+        assert connect.await_count == (2 if refresh else 1)
 
 
 @pytest.mark.asyncio

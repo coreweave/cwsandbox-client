@@ -75,7 +75,7 @@ class _DirectChannelLease:
         entry: _PoolEntry,
     ) -> None:
         self._pool = pool
-        self._cache_key = cache_key
+        self.cache_key = cache_key
         self._entry = entry
         self._released = False
         self.stub = sandbox_data_plane_pb2_grpc.SandboxDataPlaneServiceStub(entry.channel)  # type: ignore[no-untyped-call]
@@ -84,12 +84,12 @@ class _DirectChannelLease:
         if self._released:
             return
         self._released = True
-        await self._pool.release(self._cache_key, self._entry, discard=discard)
+        await self._pool.release(self.cache_key, self._entry, discard=discard)
 
     async def discard(self) -> None:
         """Remove this channel from the reusable pool, even after release."""
 
-        await self._pool.discard(self._cache_key, self._entry)
+        await self._pool.discard(self.cache_key, self._entry)
 
 
 class _DirectChannelPool:
@@ -372,6 +372,15 @@ class DirectDataPlaneClient:
             if old_cache_key is not None and old_cache_key != bundle.cache_key:
                 await _CHANNEL_POOL.discard(old_cache_key)
             return bundle
+
+    async def discard_credential(self, lease: _DirectChannelLease) -> None:
+        # Cache access runs on the SDK event loop. Remove only the rejected
+        # credential before yielding, so a slow ConnectSandbox for another
+        # permission cannot delay the denial past the caller's deadline.
+        for permission, bundle in tuple(self._credentials.items()):
+            if bundle.cache_key == lease.cache_key:
+                del self._credentials[permission]
+        await lease.discard()
 
     async def close(self) -> None:
         async with self._lock:
