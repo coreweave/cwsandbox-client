@@ -1,0 +1,14 @@
+## Intent & Decisions
+Publish the tested SDK patch. Convert an undecodable frame to a protocol error and preserve the partial-file warning. Invalidate only the specific credential identified by a stale denial.
+## Actions & Verification
+Rebased onto a20b9e6. All 2,133 unit tests passed with Ruff, mypy and docstring hygiene. No live workload test.
+## Errors & Mistakes
+The initial dependency sync omitted the test extras. Synced the locked extras and ran the local project tools.
+## Attempts & Outcomes
+An injected None frame reproduced the HasField error on v1.30.0. The regression now observes the protocol error as the cause of a file error.
+## Findings & Constraints
+The Runner must send CWSANDBOX_DIRECT_CREDENTIAL_STALE in the expected domain. Generic policy denials must not refresh credentials. A trailing denial on an older lease cannot invalidate a renewed credential.
+## Relevant Files & Commits
+Release 3b051df reproduces the stream-write failure. The existing SDK error hierarchy lives in src/cwsandbox/exceptions.py.
+## Open Questions
+Validate the typed stale certificate handling when the matching Runner behavior is available.
