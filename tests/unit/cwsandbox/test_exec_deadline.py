@@ -14,6 +14,7 @@ import pytest
 
 from cwsandbox import Sandbox
 from cwsandbox._proto import sandbox_pb2
+from cwsandbox._sandbox import _PreparedDataPlaneCall
 from cwsandbox.exceptions import SandboxError, SandboxTimeoutError
 
 
@@ -78,7 +79,9 @@ def sandbox_with_transport(
         calls.append(call)
         return call
 
-    prepared = MagicMock(metadata=(), is_direct=unavailable)
+    prepared = MagicMock(
+        spec=_PreparedDataPlaneCall, metadata=(), is_direct=unavailable, stub=MagicMock()
+    )
     prepared.stub.StreamExec.side_effect = stream
     prepared.release = AsyncMock()
     prepared.discard = AsyncMock()

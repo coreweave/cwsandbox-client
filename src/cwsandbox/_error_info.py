@@ -37,6 +37,7 @@ _STATUS_DETAILS_KEY = "grpc-status-details-bin"
 # this domain, so third-party gRPC intermediaries or future non-CoreWeave
 # services don't accidentally collide with CWSANDBOX_* reason strings.
 CWSANDBOX_ERROR_DOMAIN = "cwsandbox.com"
+CWSANDBOX_DIRECT_CREDENTIAL_STALE = "CWSANDBOX_DIRECT_CREDENTIAL_STALE"
 
 # CWSANDBOX_* reason strings emitted by the CoreWeave backend when
 # ``ErrorInfo.domain == CWSANDBOX_ERROR_DOMAIN``. Kept in sync with the

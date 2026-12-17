@@ -86,6 +86,7 @@ from cwsandbox._direct import (
 from cwsandbox._error_info import (
     CWSANDBOX_BACKEND_UNAVAILABLE,
     CWSANDBOX_COMMAND_TIMEOUT,
+    CWSANDBOX_DIRECT_CREDENTIAL_STALE,
     CWSANDBOX_DNS_EGRESS_UNAVAILABLE,
     CWSANDBOX_ERROR_DOMAIN,
     CWSANDBOX_ETAG_MISMATCH,
@@ -281,6 +282,7 @@ class _PreparedDataPlaneCall:
     stub: Any
     metadata: tuple[tuple[str, str], ...]
     direct_lease: Any | None = None
+    invalidate_credential: Callable[[], Awaitable[None]] | None = None
     _released: bool = False
 
     async def release(self, *, discard: bool = False) -> None:
@@ -297,6 +299,17 @@ class _PreparedDataPlaneCall:
     async def discard(self) -> None:
         if self.direct_lease is not None:
             await self.direct_lease.discard()
+
+    async def discard_stale_credential(self, error: grpc.RpcError) -> None:
+        if self.invalidate_credential is None or error.code() != grpc.StatusCode.PERMISSION_DENIED:
+            return
+        parsed = parse_error_info(error)
+        if (
+            parsed is not None
+            and parsed.domain == CWSANDBOX_ERROR_DOMAIN
+            and parsed.reason == CWSANDBOX_DIRECT_CREDENTIAL_STALE
+        ):
+            await self.invalidate_credential()
 
     def release_when_done(self, call: Any) -> None:
         """Hold a direct channel until a streaming RPC reaches a terminal state."""
@@ -318,6 +331,24 @@ class _PreparedDataPlaneCall:
             await self.release(discard=discard)
 
         call.add_done_callback(lambda done_call: asyncio.create_task(_release(done_call)))
+
+
+_T = TypeVar("_T")
+
+
+async def _data_plane_responses(
+    call: AsyncIterable[_T], prepared: _PreparedDataPlaneCall
+) -> AsyncIterator[_T]:
+    try:
+        async for response in call:
+            if response is None:
+                raise SandboxProtocolError(
+                    "The sandbox service returned a stream response that could not be decoded"
+                )
+            yield response
+    except grpc.RpcError as exc:
+        await prepared.discard_stale_credential(exc)
+        raise
 
 
 class SandboxStatus(StrEnum):
@@ -1749,9 +1780,6 @@ def _classify_poll_error(exc: CWSandboxError) -> _PollErrorClassification:
     authoritative "gone" signal and must not retry it at the poll level.
     """
     return "retryable" if _is_retryable_transient_error(exc) else "fatal"
-
-
-_T = TypeVar("_T")
 
 
 async def _retry_transient_rpc(
@@ -8011,7 +8039,7 @@ class Sandbox:
 
                 try:
                     try:
-                        async for entry in call:
+                        async for entry in _data_plane_responses(call, prepared):
                             if entry.HasField("error") and entry.error.code:
                                 code = entry.error.code
                                 msg = entry.error.message or code
@@ -8194,7 +8222,12 @@ class Sandbox:
                     request_timeout=self._request_timeout_seconds,
                     strict=self._data_plane_mode == DataPlaneMode.DIRECT,
                 )
-                return _PreparedDataPlaneCall(stub=lease.stub, metadata=(), direct_lease=lease)
+                return _PreparedDataPlaneCall(
+                    stub=lease.stub,
+                    metadata=(),
+                    direct_lease=lease,
+                    invalidate_credential=lambda: self._direct_data_plane.discard_credential(lease),
+                )
             except (DirectDataPlaneUnavailable, DirectDataPlanePermissionUnavailable) as exc:
                 if self._data_plane_mode == DataPlaneMode.DIRECT:
                     raise SandboxUnavailableError(
@@ -8383,7 +8416,7 @@ class Sandbox:
             async def collect_responses() -> None:
                 """Collect responses from gRPC streaming call into queue."""
                 try:
-                    async for response in call:
+                    async for response in _data_plane_responses(call, prepared):
                         await response_queue.put(response)
                         if response.HasField("exit") or response.HasField("error"):
                             return
@@ -8438,6 +8471,8 @@ class Sandbox:
             finally:
                 ready_event.set()
                 shutdown_event.set()
+                with contextlib.suppress(Exception):
+                    call.cancel()
                 collect_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await collect_task
@@ -8661,7 +8696,7 @@ class Sandbox:
         async def collect_responses() -> None:
             """Collect responses from gRPC streaming call into queue."""
             try:
-                async for response in call:
+                async for response in _data_plane_responses(call, prepared):
                     await response_queue.put(response)
                     if response.HasField("exit") or response.HasField("error"):
                         return
@@ -9137,7 +9172,7 @@ class Sandbox:
 
         retiring_error: grpc.RpcError | None = None
         try:
-            async for response in call:
+            async for response in _data_plane_responses(call, prepared):
                 if response.HasField("ready"):
                     ready_event.set()
                 elif response.HasField("output"):
@@ -9256,6 +9291,7 @@ class Sandbox:
                     )
                 return bytes(response.content)
             except grpc.RpcError as e:
+                await prepared.discard_stale_credential(e)
                 discard = prepared.is_direct and _is_unavailable_rpc_error(e)
                 if discard:
                     await prepared.discard()
@@ -9703,6 +9739,7 @@ class Sandbox:
                 )
                 return
             except grpc.RpcError as e:
+                await prepared.discard_stale_credential(e)
                 discard = prepared.is_direct and _is_unavailable_rpc_error(e)
                 if discard:
                     await prepared.discard()
@@ -10561,7 +10598,7 @@ class Sandbox:
             prepared.release_when_done(call)
             retry_retiring = False
             try:
-                async for response in call:
+                async for response in _data_plane_responses(call, prepared):
                     if response.HasField("output"):
                         stream_type = response.output.stream
                         data = response.output.data
