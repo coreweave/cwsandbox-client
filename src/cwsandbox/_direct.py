@@ -374,11 +374,12 @@ class DirectDataPlaneClient:
             return bundle
 
     async def discard_credential(self, lease: _DirectChannelLease) -> None:
-        # A late denial on an old lease must leave a newly issued credential usable.
-        async with self._lock:
-            for permission, bundle in tuple(self._credentials.items()):
-                if bundle.cache_key == lease.cache_key:
-                    del self._credentials[permission]
+        # Cache access runs on the SDK event loop. Remove only the rejected
+        # credential before yielding, so a slow ConnectSandbox for another
+        # permission cannot delay the denial past the caller's deadline.
+        for permission, bundle in tuple(self._credentials.items()):
+            if bundle.cache_key == lease.cache_key:
+                del self._credentials[permission]
         await lease.discard()
 
     async def close(self) -> None:
