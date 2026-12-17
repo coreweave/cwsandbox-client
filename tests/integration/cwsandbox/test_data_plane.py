@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 import pytest
 
@@ -44,6 +46,39 @@ async def test_streaming_files_sync_and_async_sources(gateway_sandbox: SandboxDe
         with pytest.raises(SandboxFileError):
             async for _ in sandbox.read_file_streaming("/tmp/no-such-file", timeout_seconds=10):
                 pass
+
+
+@pytest.mark.skipif(
+    os.environ.get("CWSANDBOX_TEST_LONG_EXEC") != "1",
+    reason="Set CWSANDBOX_TEST_LONG_EXEC=1 for the long-lived stream checks",
+)
+@pytest.mark.parametrize("mode", ["quiet", "active"])
+def test_long_gateway_exec(gateway_sandbox: SandboxDefaults, mode: str) -> None:
+    """Compare a silent stream spanning three ping intervals with periodic output.
+
+    Run each case in its own pytest process when comparing network paths.
+    Shared HTTP/2 connections let an active stream mask a quiet stream.
+    """
+    script = """
+import sys, time
+for _ in range(20):
+    if sys.argv[1] == "active":
+        print("tick", flush=True)
+    time.sleep(10)
+print("done")
+"""
+    defaults = gateway_sandbox.with_overrides(max_lifetime_seconds=360)
+    with Sandbox.run(defaults=defaults) as sandbox:
+        sandbox.wait()
+        print(f"{datetime.now(UTC).isoformat()} start {mode} sandbox={sandbox.sandbox_id}")
+        try:
+            result = sandbox.exec(["python", "-c", script, mode], timeout_seconds=260).result(
+                timeout=280
+            )
+        finally:
+            print(f"{datetime.now(UTC).isoformat()} end {mode} sandbox={sandbox.sandbox_id}")
+        assert result.returncode == 0
+        assert result.stdout == ("tick\n" * 20 if mode == "active" else "") + "done\n"
 
 
 def test_exec_decodes_split_utf8_on_both_streams(gateway_sandbox: SandboxDefaults) -> None:

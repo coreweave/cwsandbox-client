@@ -79,6 +79,7 @@ def create_channel(
     is_secure: bool,
     *,
     credentials: grpc.ChannelCredentials | None = None,
+    streaming: bool = False,
 ) -> grpc.aio.Channel:
     """Create a gRPC async channel.
 
@@ -88,11 +89,24 @@ def create_channel(
         credentials: Optional TLS credentials. When omitted, secure channels
             use the system trust store. Custom credentials require
             ``is_secure=True``.
+        streaming: Probe quiet connections while a call is active.
 
     Returns:
         An async gRPC channel
     """
     options = _default_channel_options()
+    if streaming:
+        # A quiet exec may run for hours. Keep probing after the first two
+        # pings without data, but never ping an idle pooled connection.
+        options += (
+            ("grpc.keepalive_time_ms", 60_000),
+            # grpcio 1.78 tracks the HTTP/2 ping timeout separately.
+            # Setting only keepalive_timeout_ms leaves it at 60 seconds.
+            ("grpc.keepalive_timeout_ms", 20_000),
+            ("grpc.http2.ping_timeout_ms", 20_000),
+            ("grpc.keepalive_permit_without_calls", 0),
+            ("grpc.http2.max_pings_without_data", 0),
+        )
     if is_secure:
         channel_credentials = credentials or grpc.ssl_channel_credentials()
         return grpc.aio.secure_channel(target, channel_credentials, options=options)

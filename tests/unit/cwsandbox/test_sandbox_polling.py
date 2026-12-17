@@ -596,30 +596,26 @@ class TestCompleteDedup:
         stop_called = asyncio.Event()
 
         async def mock_get(request: object, timeout: float = 0, metadata: object = ()) -> MagicMock:
-            if not stop_called.is_set():
-                poll_started.set()
-                # Wait for stop to be called, not a fixed sleep
-                try:
-                    await asyncio.wait_for(stop_called.wait(), timeout=5.0)
-                except TimeoutError:
-                    pass
-                return _get_response(sandbox_pb2.STATE_COMPLETED)
-            # After stop, return terminal immediately
+            poll_started.set()
+            await asyncio.wait_for(stop_called.wait(), timeout=5.0)
             return _get_response(sandbox_pb2.STATE_COMPLETED)
+
+        async def mock_delete(request: object, **kwargs: object) -> MagicMock:
+            # Release the poll only after the stop RPC starts. Otherwise the
+            # sandbox can finish naturally before the shared stop task runs.
+            stop_called.set()
+            return MagicMock(success=True)
 
         sandbox = _make_sandbox(status=SandboxStatus.RUNNING)
         sandbox._stub.GetSandbox = mock_get
-        stop_response = MagicMock()
-        stop_response.success = True
-        sandbox._stub.DeleteSandbox = AsyncMock(return_value=stop_response)
+        delete = AsyncMock(side_effect=mock_delete)
+        sandbox._stub.DeleteSandbox = delete
         sandbox._channel.close = AsyncMock()
 
         waiter = asyncio.create_task(sandbox._wait_until_complete_async())
         await poll_started.wait()
-
-        # Stop the sandbox - sets _Stopping and polls to terminal
-        stop_called.set()
         await sandbox._stop_async()
+        delete.assert_awaited_once()
 
         # Waiter sees either CancelledError (-> SandboxNotRunningError via
         # _stop_owned) or a terminal state (-> SandboxTerminatedError)

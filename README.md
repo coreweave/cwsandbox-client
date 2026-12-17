@@ -115,6 +115,21 @@ Active streams retain their connection, while a process-wide bounded
 idle-channel cache prevents large collections of inactive sandbox objects from
 retaining one socket per sandbox.
 
+While a streaming call is active, the SDK sends HTTP/2 keepalive pings after
+60 seconds of silence and waits up to 20 seconds for a reply. A proxy can
+answer a ping even when the command has stalled. Use an exec timeout to
+bound how long the command can take.
+
+If `exec()` raises `SandboxStreamInterruptedError`, the command may have run.
+Check its effects before repeating it. A direct exec that has submitted
+the command only retries an explicit shard retirement rejection before
+the first response. Existing `SandboxExecutionError` handlers also catch
+this exception.
+
+When plain `stop()` loses its reply to a connection failure, the SDK checks
+the sandbox status before retrying. If shutdown has started, it waits for
+completion. A stop that requests a snapshot is never retried automatically.
+
 The CLI accepts `--data-plane-mode=auto|direct|gateway` on `exec`, `logs`, `sh`,
 `files read`, and `files write`, with `auto` as the default. Use `gateway` to skip
 direct credential negotiation, or `direct` to require a direct connection:
