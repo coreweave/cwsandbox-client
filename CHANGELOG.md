@@ -1,6 +1,18 @@
 # CHANGELOG
 
 
+## [1.31.0](https://github.com/coreweave/cwsandbox-client/compare/v1.30.0...v1.31.0) (2026-12-17)
+
+
+### Features
+
+* **fss:** support private file-system snapshots in Python and CLI ([#229](https://github.com/coreweave/cwsandbox-client/issues/229)) ([a20b9e6](https://github.com/coreweave/cwsandbox-client/commit/a20b9e6d83950fa2b6c30abcb02c283bf7c90508))
+
+
+### Bug Fixes
+
+* **sdk:** handle undecodable stream responses and stale direct credentials ([#234](https://github.com/coreweave/cwsandbox-client/issues/234)) ([981bbad](https://github.com/coreweave/cwsandbox-client/commit/981bbad9a642e4a509cddcad5d007a17315e1a05))
+
 ## [1.30.0](https://github.com/coreweave/cwsandbox-client/compare/v1.29.0...v1.30.0) (2026-12-09)
 
 
